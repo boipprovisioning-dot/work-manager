@@ -413,6 +413,7 @@ let state = {
   users: [],         // {id, username, passwordHash, name, role: 'admin'|'staff'}
   route: 'overview',
   weekStart: startOfWeek(new Date()),
+  schedJump: null,
   leaveMonth: new Date().getMonth(),
   leaveYear: new Date().getFullYear(),
   calMonth: new Date().getMonth(),
@@ -932,6 +933,7 @@ function openDayDialog(iso){
   dlg.querySelector('#goSchedule').onclick=()=>{
     dlg.close();
     state.weekStart = startOfWeek(new Date(iso+'T00:00:00'));
+    state.schedJump = null;
     go('schedule');
   };
 }
@@ -1517,6 +1519,19 @@ function viewSchedule(){
       <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
         <button class="btn btn-ghost" id="importScheduleExcel">⬆ อัปโหลดจาก Excel</button>
         <input type="file" id="scheduleFileInput" accept=".xlsx,.xls" style="display:none;">
+        ${(()=>{
+          const TH_M=['มกราคม','กุมภาพันธ์','มีนาคม','เมษายน','พฤษภาคม','มิถุนายน','กรกฎาคม','สิงหาคม','กันยายน','ตุลาคม','พฤศจิกายน','ธันวาคม'];
+          const mid = days[3]; // Thursday decides which month the week "belongs" to
+          const selM = state.schedJump? state.schedJump.m : mid.getMonth();
+          const selY = state.schedJump? state.schedJump.y : mid.getFullYear();
+          const cy = new Date().getFullYear();
+          const y0 = Math.min(cy-2, selY), y1 = Math.max(cy+2, selY);
+          let yOpts=''; for(let y=y0;y<=y1;y++) yOpts += `<option value="${y}" ${y===selY?'selected':''}>${y+543}</option>`;
+          return `<div style="display:flex;gap:6px;align-items:center;">
+            <select id="schedMonthSel" style="width:auto;padding:6px 10px;" title="เลือกเดือน">${TH_M.map((n,i)=>`<option value="${i}" ${i===selM?'selected':''}>${n}</option>`).join('')}</select>
+            <select id="schedYearSel" style="width:auto;padding:6px 10px;" title="เลือกปี (พ.ศ.)">${yOpts}</select>
+          </div>`;
+        })()}
         <div class="weeknav">
           <button class="btn btn-ghost btn-sm" id="prevWeek">← สัปดาห์ก่อน</button>
           <div class="lbl mono">${thaiDate(fmtDate(days[0]))} – ${thaiDate(fmtDate(days[6]))}</div>
@@ -1841,7 +1856,7 @@ function openApptDialog(existing){
     <div class="dialog-head"><h3>${existing?'แก้ไขนัดหมาย':'ส่งนัดหมายติดตั้งใหม่'}</h3><button class="icon-btn" id="dlgClose">✕</button></div>
     <div class="dialog-body">
       <div class="field"><label>วันที่นัดหมาย</label><input type="date" id="f_date" value="${existing? existing.date : fmtDate(new Date())}"></div>
-      <div class="field"><label>ช่วงเวลา (24 ชม.)</label>
+      <div class="field"><label>ช่วงเวลา (24 ชม.) <span style="color:#dc2626; font-weight:700;">ถ้าหลังเที่ยงคืน ให้คีย์ เวลา 23:59 แล้วหมายเหตุ เวลาเริ่มทำ</span></label>
         <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
           <span style="font-size:12px; color:var(--slate-400); min-width:56px;">เริ่ม</span>
           <select id="f_time_start_h" style="flex:1; min-width:64px;">${Array.from({length:24},(_,h)=>String(h).padStart(2,'0')).map(h=>`<option value="${h}" ${prefillStart&&prefillStart.split(':')[0]===h?'selected':''}>${h}</option>`).join('')}</select>
@@ -4495,9 +4510,21 @@ function bindContentEvents(){
   c.querySelectorAll('.cell-shift').forEach(el=>{
     el.addEventListener('click', ()=> toggleShift(el.dataset.emp, el.dataset.date));
   });
-  const pw = c.querySelector('#prevWeek'); if(pw) pw.onclick=()=>{ const d=new Date(state.weekStart); d.setDate(d.getDate()-7); state.weekStart=d; renderContent(); };
-  const nw = c.querySelector('#nextWeek'); if(nw) nw.onclick=()=>{ const d=new Date(state.weekStart); d.setDate(d.getDate()+7); state.weekStart=d; renderContent(); };
-  const tw = c.querySelector('#thisWeek'); if(tw) tw.onclick=()=>{ state.weekStart=startOfWeek(new Date()); renderContent(); };
+  const pw = c.querySelector('#prevWeek'); if(pw) pw.onclick=()=>{ const d=new Date(state.weekStart); d.setDate(d.getDate()-7); state.weekStart=d; state.schedJump=null; renderContent(); };
+  const nw = c.querySelector('#nextWeek'); if(nw) nw.onclick=()=>{ const d=new Date(state.weekStart); d.setDate(d.getDate()+7); state.weekStart=d; state.schedJump=null; renderContent(); };
+  const tw = c.querySelector('#thisWeek'); if(tw) tw.onclick=()=>{ state.weekStart=startOfWeek(new Date()); state.schedJump=null; renderContent(); };
+  const schedMonthSel = c.querySelector('#schedMonthSel');
+  const schedYearSel = c.querySelector('#schedYearSel');
+  if(schedMonthSel && schedYearSel){
+    const jumpToMonth = ()=>{
+      const m = parseInt(schedMonthSel.value,10), y = parseInt(schedYearSel.value,10);
+      state.weekStart = startOfWeek(new Date(y, m, 1)); // week containing the 1st of that month
+      state.schedJump = {y, m};
+      renderContent();
+    };
+    schedMonthSel.onchange = jumpToMonth;
+    schedYearSel.onchange = jumpToMonth;
+  }
   const schedImportBtn = c.querySelector('#importScheduleExcel');
   const schedFileInput = c.querySelector('#scheduleFileInput');
   if(schedImportBtn && schedFileInput){
