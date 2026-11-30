@@ -169,6 +169,23 @@
   .leave-header-days{ display:grid; grid-template-columns:repeat(var(--ndays,30),1fr); }
   .leave-header-day{ text-align:center; font-size:10px; color:var(--slate-400); padding-bottom:4px; font-family:'IBM Plex Mono',monospace;}
 
+  .nav-section{ font-size:10.5px; font-weight:700; letter-spacing:.6px; text-transform:uppercase; color:var(--slate-400); padding:14px 10px 6px; border-top:1px solid rgba(255,255,255,.08); margin-top:8px; }
+  a.nav-item.nav-link{ text-decoration:none; }
+  a.nav-item.nav-link span{ flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  a.nav-item.nav-link span.ext{ flex:0 0 auto; font-size:11px; opacity:.5; }
+  a.nav-item.nav-link img{ width:16px; height:16px; flex-shrink:0; border-radius:3px; }
+  .link-grid{ display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:12px; }
+  .link-card{ position:relative; display:flex; gap:12px; align-items:flex-start; padding:14px; border:1px solid var(--line); border-radius:10px; background:#fff; text-decoration:none; color:inherit; transition:border-color .12s, box-shadow .12s, transform .12s; }
+  .link-card:hover{ border-color:var(--amber); box-shadow:0 4px 14px rgba(0,0,0,.06); transform:translateY(-1px); }
+  .link-card .lk-ico{ width:34px; height:34px; border-radius:8px; background:var(--navy-950); color:#fff; display:flex; align-items:center; justify-content:center; font-weight:700; font-size:15px; flex-shrink:0; overflow:hidden; }
+  .link-card .lk-ico img{ width:20px; height:20px; }
+  .link-card .lk-name{ font-weight:700; font-size:14px; margin-bottom:2px; word-break:break-word; }
+  .link-card .lk-url{ font-size:11.5px; color:var(--slate-400); word-break:break-all; }
+  .link-card .lk-desc{ font-size:12.5px; margin-top:6px; color:inherit; opacity:.8; }
+  .link-card .lk-actions{ position:absolute; top:8px; right:8px; display:none; gap:4px; }
+  .link-card:hover .lk-actions{ display:flex; }
+  .link-group-title{ font-size:13px; font-weight:700; color:var(--slate-400); margin:4px 0 10px; text-transform:uppercase; letter-spacing:.3px; }
+  @media (hover:none){ .link-card .lk-actions{ display:flex; } }
   .pill-tabs{ display:flex; gap:6px; margin-bottom:14px; flex-wrap:wrap; }
   .pill-tab{ padding:6px 12px; border-radius:100px; background:#fff; border:1px solid var(--line); font-size:12.5px; font-weight:600; cursor:pointer; color:var(--slate-400); }
   .pill-tab.active{ background:var(--navy-950); color:#fff; border-color:var(--navy-950); }
@@ -416,6 +433,7 @@ function keyToStateField(key){
     'artifacts':'artifacts',
     'users':'users',
     'install-bma':'installBma',
+    'links':'links',
   }[key];
 }
 // which server-side keys back each tab, used by the per-tab refresh button
@@ -433,6 +451,7 @@ const ROUTE_DATA_KEYS = {
   leave: ['employees','leaves'],
   team: ['employees'],
   users: ['users'],
+  links: ['links'],
 };
 function refreshTabBtnHtml(route){
   return `<button class="btn btn-ghost btn-sm" data-refresh-route="${route}" title="ดึงข้อมูลล่าสุดจากเซิร์ฟเวอร์">⟳ รีเฟรช</button>`;
@@ -448,6 +467,7 @@ async function refreshRouteData(route, btnEl){
       const field = keyToStateField(k);
       if(field) state[field] = results[i];
     });
+    if(route === 'links') renderNav();
     if(state.route === route) renderContent();
   }catch(e){
     console.error('refresh fail', route, e);
@@ -486,6 +506,7 @@ let state = {
   planworks: [],     // {id, date, dnType, dnTime, planNo, detail, node, reference, assignBy, workType, vendor, remark, remarkMail, completed, cancelled}
   artifacts: [],     // {id, reqDate, circuit, requestor, urgentReason, owner, phone, email, dueDate, statusOfcl, statusArtifact, comment}
   users: [],         // {id, username, passwordHash, name, role: 'admin'|'staff'}
+  links: [],        // {id, name, url, category, description}
   route: 'overview',
   weekStart: startOfWeek(new Date()),
   schedJump: null,
@@ -607,6 +628,7 @@ const ICONS = {
   artifact:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg>',
   settings:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009.1 19.6a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9.1a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>',
   users:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="8" r="3.2"/><circle cx="17" cy="8" r="2.6"/><path d="M2.5 20c0-3.4 2.5-6.2 5.5-6.2s5.5 2.8 5.5 6.2"/><path d="M14.5 14.3c2.6.3 4.8 2.7 4.8 5.7"/></svg>',
+  links:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/></svg>',
   report:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19h16"/><rect x="6" y="10" width="3" height="7"/><rect x="11" y="6" width="3" height="11"/><rect x="16" y="13" width="3" height="4"/></svg>',
 };
 
@@ -623,6 +645,7 @@ const NAV = [
   {id:'ot', label:'ชั่วโมง OT'},
   {id:'leave', label:'ตารางคนลา'},
   {id:'team', label:'รายชื่อทีม'},
+  {id:'links', label:'Web Change Due Date', adminOnly:true, url:'https://boipprovisioning-dot.github.io/change-due-date/admin.html'},
   {id:'users', label:'ผู้ใช้งาน', adminOnly:true},
 ];
 
@@ -641,8 +664,8 @@ async function sha256(text){
 }
 
 async function init(){
-  const [employees, shifts, appointments, otEntries, leaves, planworks, pwtcm, artifacts, users, installBma] = await Promise.all([
-    loadList('employees'), loadList('shifts'), loadList('appointments'), loadList('ot-entries'), loadList('leaves'), loadList('planworks'), loadList('pwtcm'), loadList('artifacts'), loadList('users'), loadList('install-bma')
+  const [employees, shifts, appointments, otEntries, leaves, planworks, pwtcm, artifacts, users, installBma, links] = await Promise.all([
+    loadList('employees'), loadList('shifts'), loadList('appointments'), loadList('ot-entries'), loadList('leaves'), loadList('planworks'), loadList('pwtcm'), loadList('artifacts'), loadList('users'), loadList('install-bma'), loadList('links')
   ]);
   state.employees = employees;
   state.shifts = shifts;
@@ -654,6 +677,7 @@ async function init(){
   state.artifacts = artifacts;
   state.users = users;
   state.installBma = installBma;
+  state.links = links;
 
   if(state.employees.length===0){
     state.employees = [
@@ -818,11 +842,14 @@ function renderNav(){
   const nav = document.getElementById('nav');
   const allowed = getAllowedRouteIds();
   const items = NAV.filter(n=> allowed.includes(n.id));
-  nav.innerHTML = items.map(n=>`
+  nav.innerHTML = items.map(n=> n.url ? `
+    <a class="nav-item nav-link" href="${lkEsc(n.url)}" target="_blank" rel="noopener noreferrer" title="${lkEsc(n.url)}">
+      ${ICONS[n.id]} <span>${n.label}</span><span class="ext">↗</span>
+    </a>` : `
     <div class="nav-item ${state.route===n.id?'active':''}" data-route="${n.id}">
       ${ICONS[n.id]} <span>${n.label}</span>
-    </div>`).join('');
-  nav.querySelectorAll('.nav-item').forEach(el=>{
+    </div>`).join('') + navLinksHtml();
+  nav.querySelectorAll('.nav-item[data-route]').forEach(el=>{
     el.addEventListener('click', ()=>{ state.route = el.dataset.route; document.body.classList.remove('nav-open'); renderNav(); renderContent(); window.scrollTo(0,0); });
   });
 
@@ -1532,6 +1559,7 @@ function renderContent(){
   else if(state.route==='leave') c.innerHTML = viewLeave();
   else if(state.route==='team') c.innerHTML = viewTeam();
   else if(state.route==='users') c.innerHTML = viewUsers();
+  else if(state.route==='links') c.innerHTML = viewLinks();
   bindContentEvents();
 }
 
@@ -1938,7 +1966,7 @@ function viewReport(){
       <table>
         <thead><tr><th>Work Type</th><th>จำนวน</th><th>Completed</th><th>Cancelled</th></tr></thead>
         <tbody>
-          ${Object.entries(pwByType).map(([k,v])=>`<tr><td>${k}</td><td class="mono">${v.total}</td><td class="mono">${v.completed||''}</td><td class="mono">${v.cancelled||''}</td></tr>`).join('')}
+          ${Object.entries(pwByType).sort((a,b)=> (b[1].total-a[1].total) || (b[1].completed-a[1].completed) || a[0].localeCompare(b[0],'th')).map(([k,v])=>`<tr><td>${k}</td><td class="mono">${v.total}</td><td class="mono">${v.completed||''}</td><td class="mono">${v.cancelled||''}</td></tr>`).join('')}
           <tr style="font-weight:700; border-top:2px solid var(--line);"><td>รวม</td><td class="mono">${pwInRange.length}</td><td class="mono">${pwCompletedCount}</td><td class="mono">${pwCancelledCount}</td></tr>
         </tbody>
       </table>` : `<div class="empty">ไม่มี Planwork ในช่วงเวลานี้</div>`}
@@ -5293,6 +5321,89 @@ function openEmpDialog(existing){
   };
 }
 
+/* ================= LINKS (ลิงก์เว็บ) ================= */
+function lkEsc(v){ return String(v==null?'':v).replace(/[&<>"']/g, ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch])); }
+function lkNormUrl(u){ u=(u||'').trim(); if(!u) return ''; if(!/^[a-z][a-z0-9+.-]*:/i.test(u)) u='https://'+u; return u; }
+function lkSafeUrl(u){ return /^(https?|mailto|tel|ftp|file):/i.test(u||'') ? u : '#'; }
+function lkHost(u){ try{ return new URL(u).hostname; }catch(e){ return ''; } }
+// external links shown straight in the sidebar: one click opens the site in a new tab
+function navLinksHtml(){
+  if(!state.links || !state.links.length) return '';
+  const sorted = state.links.slice().sort((a,b)=> ((a.category||'').localeCompare(b.category||'','th')) || (a.name||'').localeCompare(b.name||'','th'));
+  return `<div class="nav-section">ลิงก์เว็บ</div>` + sorted.map(l=>{
+    const host = lkHost(l.url);
+    const ico = host ? `<img src="https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=32" alt="" onerror="this.outerHTML=ICONS.links">` : ICONS.links;
+    return `<a class="nav-item nav-link" href="${lkEsc(lkSafeUrl(l.url))}" target="_blank" rel="noopener noreferrer" title="${lkEsc(l.description||l.url)}">${ico}<span>${lkEsc(l.name)}</span><span class="ext">↗</span></a>`;
+  }).join('');
+}
+function viewLinks(){
+  const isAdmin = session.user && session.user.role==='admin';
+  const q = (state.linkSearch||'').toLowerCase();
+  const list = state.links.filter(l=> !q || [l.name,l.url,l.category,l.description].join(' ').toLowerCase().includes(q));
+  const groups = {};
+  list.forEach(l=>{ const g=(l.category||'').trim()||'ทั่วไป'; (groups[g]=groups[g]||[]).push(l); });
+  const groupNames = Object.keys(groups).sort((a,b)=> a==='ทั่วไป'?1 : b==='ทั่วไป'?-1 : a.localeCompare(b,'th'));
+  const card = l=>{
+    const host = lkHost(l.url);
+    const initial = lkEsc((l.name||'?').trim().charAt(0).toUpperCase());
+    return `<a class="link-card" href="${lkEsc(lkSafeUrl(l.url))}" target="_blank" rel="noopener noreferrer">
+      <div class="lk-ico">${host?`<img src="https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=64" alt="" onerror="this.replaceWith(document.createTextNode('${initial}'))">`:initial}</div>
+      <div style="min-width:0;">
+        <div class="lk-name">${lkEsc(l.name)}</div>
+        <div class="lk-url">${lkEsc(host||l.url)}</div>
+        ${l.description?`<div class="lk-desc">${lkEsc(l.description)}</div>`:''}
+      </div>
+      ${isAdmin?`<div class="lk-actions"><button class="btn btn-ghost btn-sm" data-editlink="${l.id}">แก้ไข</button><button class="btn btn-danger btn-sm" data-dellink="${l.id}">ลบ</button></div>`:''}
+    </a>`;
+  };
+  return `
+    <div class="topbar">
+      <div><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;"><h1>จัดการลิงก์</h1>${refreshTabBtnHtml('links')}</div><div class="sub">ลิงก์ที่เพิ่มที่นี่จะแสดงในเมนูด้านซ้าย (หัวข้อ "ลิงก์เว็บ") ทุกคนกดแล้วเปิดเว็บได้ทันที</div></div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <input id="linkSearch" placeholder="ค้นหาลิงก์..." value="${lkEsc(state.linkSearch||'')}" style="min-width:180px;">
+        ${isAdmin?'<button class="btn btn-amber" id="addLink">+ เพิ่มลิงก์</button>':''}
+      </div>
+    </div>
+    ${state.links.length ? (list.length ? groupNames.map(g=>`
+      <div class="card">
+        <div class="link-group-title">${lkEsc(g)} (${groups[g].length})</div>
+        <div class="link-grid">${groups[g].sort((a,b)=>(a.name||'').localeCompare(b.name||'','th')).map(card).join('')}</div>
+      </div>`).join('') : `<div class="card"><div class="empty">ไม่พบลิงก์ที่ตรงกับ "${lkEsc(state.linkSearch)}"</div></div>`)
+      : `<div class="card"><div class="empty">ยังไม่มีลิงก์${isAdmin?' กด "เพิ่มลิงก์" เพื่อเริ่มต้น':''}</div></div>`}
+  `;
+}
+function openLinkDialog(existing){
+  const dlg = document.getElementById('dlg');
+  const cats = [...new Set(state.links.map(l=>(l.category||'').trim()).filter(Boolean))];
+  dlg.innerHTML = `
+    <div class="dialog-head"><h3>${existing?'แก้ไขลิงก์':'เพิ่มลิงก์'}</h3><button class="icon-btn" id="dlgClose">✕</button></div>
+    <div class="dialog-body">
+      <div class="field"><label>ชื่อลิงก์ *</label><input id="f_lkname" value="${lkEsc(existing?existing.name:'')}" placeholder="เช่น ระบบเปิดงาน"></div>
+      <div class="field"><label>URL *</label><input id="f_lkurl" value="${lkEsc(existing?existing.url:'')}" placeholder="https://..."></div>
+      <div class="field"><label>หมวดหมู่</label><input id="f_lkcat" list="lkCatList" value="${lkEsc(existing?existing.category||'':'')}" placeholder="เช่น ระบบงาน, รายงาน (เว้นว่าง = ทั่วไป)">
+        <datalist id="lkCatList">${cats.map(c=>`<option value="${lkEsc(c)}">`).join('')}</datalist></div>
+      <div class="field"><label>คำอธิบาย</label><input id="f_lkdesc" value="${lkEsc(existing?existing.description||'':'')}" placeholder="(ไม่บังคับ)"></div>
+    </div>
+    <div class="dialog-foot">
+      <button class="btn btn-ghost" id="dlgCancel">ยกเลิก</button>
+      <button class="btn btn-amber" id="saveLink">บันทึก</button>
+    </div>
+  `;
+  dlg.showModal();
+  dlg.querySelector('#dlgClose').onclick=()=>dlg.close();
+  dlg.querySelector('#dlgCancel').onclick=()=>dlg.close();
+  dlg.querySelector('#saveLink').onclick = async ()=>{
+    const name = dlg.querySelector('#f_lkname').value.trim();
+    const url = lkNormUrl(dlg.querySelector('#f_lkurl').value);
+    if(!name){ alert('กรุณากรอกชื่อลิงก์'); return; }
+    if(!url || lkSafeUrl(url)==='#'){ alert('กรุณากรอก URL ให้ถูกต้อง (เช่น https://...)'); return; }
+    const data = { name, url, category: dlg.querySelector('#f_lkcat').value.trim(), description: dlg.querySelector('#f_lkdesc').value.trim() };
+    const record = existing ? Object.assign({}, existing, data) : {id:uid(), ...data};
+    await saveItem('links', record);
+    dlg.close(); renderNav(); renderContent();
+  };
+}
+
 /* ---------------- event binding ---------------- */
 function bindContentEvents(){
   const c = document.getElementById('content');
@@ -5301,6 +5412,16 @@ function bindContentEvents(){
 
   // per-tab refresh button
   c.querySelectorAll('[data-refresh-route]').forEach(el=> el.onclick = ()=> refreshRouteData(el.dataset.refreshRoute, el));
+
+  // links
+  const addLink = c.querySelector('#addLink'); if(addLink) addLink.onclick = ()=> openLinkDialog(null);
+  const lkSearch = c.querySelector('#linkSearch');
+  if(lkSearch) lkSearch.oninput = ()=>{ state.linkSearch = lkSearch.value; const pos = lkSearch.selectionStart; renderContent(); const n = document.getElementById('linkSearch'); if(n){ n.focus(); n.setSelectionRange(pos,pos); } };
+  c.querySelectorAll('[data-editlink]').forEach(el=> el.onclick = (ev)=>{ ev.preventDefault(); ev.stopPropagation(); openLinkDialog(state.links.find(l=>l.id===el.dataset.editlink)); });
+  c.querySelectorAll('[data-dellink]').forEach(el=> el.onclick = async (ev)=>{ ev.preventDefault(); ev.stopPropagation();
+    const l = state.links.find(x=>x.id===el.dataset.dellink);
+    if(!confirm(`ลบลิงก์ "${l?l.name:''}" ใช่หรือไม่?`)) return;
+    await deleteItem('links', el.dataset.dellink); renderNav(); renderContent(); });
 
   // report
   const expExcel = c.querySelector('#exportExcelReport'); if(expExcel) expExcel.onclick = ()=> exportReportToExcel();
