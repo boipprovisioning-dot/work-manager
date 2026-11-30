@@ -415,16 +415,17 @@ function keyToStateField(key){
     'pwtcm':'pwtcm',
     'artifacts':'artifacts',
     'users':'users',
+    'install-bma':'installBma',
   }[key];
 }
 // which server-side keys back each tab, used by the per-tab refresh button
 const ROUTE_DATA_KEYS = {
   overview: ['employees','shifts','appointments','leaves'],
   calendar: ['employees','shifts','leaves'],
-  report: ['employees','shifts','appointments','ot-entries','leaves','planworks','pwtcm','artifacts'],
+  report: ['employees','shifts','appointments','ot-entries','leaves','planworks','pwtcm','artifacts','install-bma'],
   schedule: ['employees','shifts'],
   appt: ['employees','appointments'],
-  installbma: [],
+  installbma: ['install-bma'],
   planwork: ['planworks'],
   pwtcm: ['pwtcm'],
   artifact: ['artifacts'],
@@ -437,14 +438,6 @@ function refreshTabBtnHtml(route){
   return `<button class="btn btn-ghost btn-sm" data-refresh-route="${route}" title="ดึงข้อมูลล่าสุดจากเซิร์ฟเวอร์">⟳ รีเฟรช</button>`;
 }
 async function refreshRouteData(route, btnEl){
-  // Install BMA-East keeps its data in this browser (localStorage): re-read it and redraw
-  if(route==='installbma'){
-    ibData = null; ibLoad();
-    if(state.route === route) renderContent();
-    const b = document.querySelector('[data-refresh-route="installbma"]');
-    if(b){ b.innerHTML = '✓ รีเฟรชแล้ว'; setTimeout(()=>{ if(document.body.contains(b)) b.innerHTML = '⟳ รีเฟรช'; }, 1200); }
-    return;
-  }
   const keys = ROUTE_DATA_KEYS[route] || [];
   if(!keys.length) return;
   const original = btnEl ? btnEl.innerHTML : null;
@@ -648,8 +641,8 @@ async function sha256(text){
 }
 
 async function init(){
-  const [employees, shifts, appointments, otEntries, leaves, planworks, pwtcm, artifacts, users] = await Promise.all([
-    loadList('employees'), loadList('shifts'), loadList('appointments'), loadList('ot-entries'), loadList('leaves'), loadList('planworks'), loadList('pwtcm'), loadList('artifacts'), loadList('users')
+  const [employees, shifts, appointments, otEntries, leaves, planworks, pwtcm, artifacts, users, installBma] = await Promise.all([
+    loadList('employees'), loadList('shifts'), loadList('appointments'), loadList('ot-entries'), loadList('leaves'), loadList('planworks'), loadList('pwtcm'), loadList('artifacts'), loadList('users'), loadList('install-bma')
   ]);
   state.employees = employees;
   state.shifts = shifts;
@@ -660,6 +653,7 @@ async function init(){
   state.pwtcm = pwtcm;
   state.artifacts = artifacts;
   state.users = users;
+  state.installBma = installBma;
 
   if(state.employees.length===0){
     state.employees = [
@@ -929,15 +923,85 @@ let ibSort = {col:'due', dir:'asc'};   // click the Create Date / Due Date heade
 // pastel colours for circuits that appear on more than one row
 const IB_DUP_COLORS = [['#FDE2E4','#9B2335'],['#DCEBFF','#1F4E8C'],['#E2F5E5','#256B3A'],['#FFF1CC','#8A5A0C'],['#EDE3FF','#5B3A9C'],
   ['#D9F4F1','#0D5F57'],['#FFE3CF','#9A4A12'],['#F6DDF0','#8A2470'],['#E6EAF0','#3D4A5C'],['#E9F7C9','#4E6B10']];
+// ---- storage: shared Supabase row app_data['install-bma'] (same table as the other tabs) ----
+// state.installBma holds the last copy loaded from the server (init / refresh / realtime).
+// Every change does: ibFresh() (re-read the server row) -> change -> ibSave() (write it back),
+// the same read-merge-write pattern as saveItem(), so people editing at once don't wipe each other.
+const IB_SERVER_KEY = 'install-bma';
+let ibSrc = null;            // which server object ibData was built from
+let ibServerSeeded = false;  // pushed the first copy to an empty server row already
+function ibIsServerObj(v){ return v && !Array.isArray(v) && Array.isArray(v.exports) && v.lk; }
+function ibPrepare(d){
+  if(!(d.v>=2)) ibMigrate(d);
+  if(!(d.v>=3)){ d.lastDropped = ibPurgeNonTarget(d); d.v = 3; }
+  return d;
+}
+function ibReadLocal(){ try{ const t = localStorage.getItem(IB_STORE_KEY); const v = t ? JSON.parse(t) : null; return (v && v.lk && v.exports) ? v : null; }catch(e){ return null; } }
 function ibLoad(){
+  const srv = (typeof state!=='undefined') ? state.installBma : null;
+  if(ibIsServerObj(srv)){
+    if(srv !== ibSrc){ ibData = ibPrepare(srv); ibSrc = srv; }
+    return ibData;
+  }
   if(ibData) return ibData;
-  try{ const s = localStorage.getItem(IB_STORE_KEY); if(s) ibData = JSON.parse(s); }catch(e){ ibData = null; }
-  if(!ibData || !ibData.lk || !ibData.exports) ibData = JSON.parse(JSON.stringify(IB_SEED));
-  if(!(ibData.v>=2)){ ibMigrate(ibData); ibSave(); }
-  if(!(ibData.v>=3)){ ibData.lastDropped = ibPurgeNonTarget(ibData); ibData.v = 3; ibSave(); }
+  // server row is still empty: start from what this browser had saved before (or the built-in seed)
+  // and push it up once so everybody shares it from now on
+  ibData = ibPrepare(ibReadLocal() || JSON.parse(JSON.stringify(IB_SEED)));
+  if(!ibServerSeeded){ ibServerSeeded = true; ibSeedServerIfEmpty(); }
   return ibData;
 }
-function ibSave(){ try{ localStorage.setItem(IB_STORE_KEY, JSON.stringify(ibData)); }catch(e){ console.warn('install-bma save fail', e); } }
+// push the first copy only when the server really has no row (loadList() also returns [] on a
+// network error, and we must never overwrite shared data because of a failed read)
+async function ibSeedServerIfEmpty(){
+  try{
+    const { data, error } = await supabaseClient.from('app_data').select('key').eq('key', IB_SERVER_KEY).maybeSingle();
+    if(error || data) return;
+    await ibSave();
+  }catch(e){ console.warn('install-bma seed skipped', e); }
+}
+async function ibFresh(){
+  try{
+    const latest = await loadList(IB_SERVER_KEY);
+    if(ibIsServerObj(latest)){ state.installBma = latest; }
+  }catch(e){ console.warn('install-bma reload fail', e); }
+  return ibLoad();
+}
+async function ibSave(){
+  if(!ibData) return;
+  if(typeof state!=='undefined'){ state.installBma = ibData; ibSrc = ibData; }
+  if(typeof saveList==='function') await saveList(IB_SERVER_KEY, ibData);
+}
+// data saved only in this browser before the tab became shared: offer to merge it into the shared copy
+const IB_LOCAL_MERGED_KEY = 'jop_install_bma_merged_v1';
+function ibLocalPending(){
+  try{ if(localStorage.getItem(IB_LOCAL_MERGED_KEY)) return null; }catch(e){ return null; }
+  const local = ibReadLocal(); if(!local) return null;
+  const d = ibLoad(); if(local === d) return null;
+  const have = new Set(d.exports.map(ibDupKey)), gone = new Set(d.deleted||[]);
+  ibPrepare(local);
+  const rows = local.exports.filter(r=> !have.has(ibDupKey(r)) && !gone.has(ibDupKey(r)));
+  const srvStatus = d.status||{};
+  const sts = Object.entries(local.status||{}).filter(([k,v])=> v && !srvStatus[k]);
+  return (rows.length || sts.length) ? {local, rows:rows.length, sts:sts.length} : null;
+}
+async function ibMergeLocal(){
+  const local = ibReadLocal(); if(!local) return;
+  ibPrepare(local);
+  const d = await ibFresh();
+  const have = new Set(d.exports.map(ibDupKey)), gone = new Set(d.deleted||[]);
+  let rows = 0, sts = 0;
+  local.exports.forEach(r=>{ const k = ibDupKey(r); if(have.has(k) || gone.has(k)) return; have.add(k); d.exports.push(r); rows++; });
+  d.status = d.status || {};
+  Object.entries(local.status||{}).forEach(([k,v])=>{ if(v && !d.status[k]){ d.status[k] = v; sts++; } });
+  d.exportFiles = (d.exportFiles||[]).concat((local.exportFiles||[]).filter(n=> !(d.exportFiles||[]).includes(n)));
+  d.updatedAt = new Date().toISOString();
+  await ibSave();
+  try{ localStorage.setItem(IB_LOCAL_MERGED_KEY, new Date().toISOString()); }catch(e){}
+  renderContent();
+  const box = document.getElementById('ibStatus');
+  if(box) box.innerHTML = `<div class="card" style="color:#265c39; font-size:13px;">✓ รวมข้อมูลจากเครื่องนี้เข้าข้อมูลกลางแล้ว: เพิ่ม ${rows} แถว, Status ${sts} รายการ</div>`;
+}
+function ibSkipLocal(){ try{ localStorage.setItem(IB_LOCAL_MERGED_KEY, 'skipped '+new Date().toISOString()); }catch(e){} renderContent(); }
 function ibEsc(v){ return String(v==null?'':v).replace(/[&<>"']/g, ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch])); }
 // "dd/mm/yyyy[ hh:mm:ss]" -> sortable "yyyy-mm-dd hh:mm:ss"
 function ibSortKey(v){ const m=String(v||'').match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(.*))?$/); return m? `${m[3]}-${m[2].padStart(2,'0')}-${m[1].padStart(2,'0')} ${m[4]||''}` : String(v||''); }
@@ -1028,6 +1092,10 @@ function viewInstallBma(){
       </div>
     </div>
     <div id="ibStatus"></div>
+    ${(()=>{ const p = ibLocalPending(); return p ? `<div class="card" style="background:#FFF7E0; border-color:#F2C94C; font-size:13px; display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+      <div style="flex:1; min-width:240px;">พบข้อมูลที่เคยบันทึกไว้เฉพาะในเครื่องนี้ (ก่อนแท็บนี้เป็นข้อมูลกลาง): <b>${p.rows}</b> แถว และ Status <b>${p.sts}</b> รายการ ที่ยังไม่มีในข้อมูลกลาง</div>
+      <button class="btn btn-amber btn-sm" id="ibMergeLocal">รวมเข้าข้อมูลกลาง</button>
+      <button class="btn btn-ghost btn-sm" id="ibSkipLocal">ไม่ต้อง</button></div>` : ''; })()}
 
     <div class="grid-stats">
       <div class="stat-card amber"><div class="n">${all.length}</div><div class="l">BMA-East ทั้งหมด</div></div>
@@ -1133,7 +1201,7 @@ async function ibHandleStatusFile(file){
   const norm = h => String(h).trim().toLowerCase().replace(/[\s_]+/g,'');
   const col = (r,name)=>{ const k = Object.keys(r).find(h=> norm(h)===name); return k? r[k] : ''; };
   if(!rows.length || !Object.keys(rows[0]).some(h=>norm(h)==='circuit')){ msg('ไม่พบคอลัมน์ Circuit / Due Date / Status ในไฟล์ (ใช้ฟอร์ม update Status Install BMA-East)', true); return; }
-  const d = ibLoad(); d.status = d.status || {};
+  const d = await ibFresh(); d.status = d.status || {};
   const merged = ibMerge(d);
   const byCircuit = {}, byLoose = {};
   merged.forEach(r=>{ const k=ibCircuitKey(r.circuit, r.kind); (byCircuit[k]=byCircuit[k]||[]).push(r); (byLoose[ibLooseCircuit(k)]=byLoose[ibLooseCircuit(k)]||[]).push(r); });
@@ -1155,7 +1223,7 @@ async function ibHandleStatusFile(file){
       if(status){ d.status[k] = status; updated++; } else if(d.status[k]){ delete d.status[k]; cleared++; }
     });
   });
-  if(updated || cleared){ d.updatedAt = new Date().toISOString(); ibSave(); }
+  if(updated || cleared){ d.updatedAt = new Date().toISOString(); await ibSave(); }
   renderContent();
   let t = `✓ อัปเดต Status ${updated} แถว` + (cleared? ` · ล้าง Status ${cleared} แถว (ช่อง Status ว่าง)` : '');
   if(notFound.length) t += `<br>⚠ ไม่พบ Circuit ${notFound.length} รายการ: ${notFound.map(ibEsc).join(', ')}`;
@@ -1181,7 +1249,6 @@ function ibReadFile(file, asText){
 async function ibHandleFiles(files){
   // look the box up when writing: renderContent() replaces it, so a reference taken earlier is stale
   const msg = (t,err)=>{ const st = document.getElementById('ibStatus'); if(st) st.innerHTML = `<div class="card" style="color:${err?'#8a1f1f':'#265c39'}; font-size:13px;">${t}</div>`; };
-  const d = ibLoad();
   let newExports = [], exportNames = [], mpls = null, mplsName = '', errors = [];
   for(const f of files){
     try{
@@ -1194,6 +1261,7 @@ async function ibHandleFiles(files){
       }
     }catch(e){ errors.push(`${f.name}: ${e.message||e}`); }
   }
+  const d = await ibFresh();   // latest shared copy, right before changing it
   // merge rule: same Circuit + same Due Date (date part) -> keep the existing row only;
   // same Circuit but a different Due Date -> keep the existing row AND add the new one
   // a new MPLS file in the same batch is applied first, so the export rows are matched against it
@@ -1228,7 +1296,7 @@ async function ibHandleFiles(files){
   // a new MPLS file can move circuits out of BMA-East -> remove those rows too
   const purged = mpls ? ibPurgeNonTarget(d) : 0;
   if(exportNames.length || mpls) d.lastDropped = dropped + purged;
-  if(exportNames.length || mpls){ d.updatedAt = new Date().toISOString(); ibSave(); }
+  if(exportNames.length || mpls){ d.updatedAt = new Date().toISOString(); await ibSave(); }
   renderContent();
   const parts = [];
   if(exportNames.length) parts.push(`Export Operation ${exportNames.length} ไฟล์ (เพิ่มใหม่ ${added} รายการ, ซ้ำ Circuit+Due Date ข้าม ${skipped} รายการ, ไม่ใช่ ${IB_TARGET_ROM} ตัดออก ${dropped} รายการ${switchedB? `, VLL เปลี่ยนเป็น Due Date B ${switchedB} รายการ`:''}${wasDeleted? `, เคยลบไว้แล้ว ข้าม ${wasDeleted} รายการ`:''})`);
@@ -1292,7 +1360,7 @@ function openIbAddDialog(){
     if(/^[IW]\d/i.test(c.trim()) && !/VLL/.test($('ib_kind').value)) $('ib_kind').value = 'VLL New';
   };
   $('ib_circuit').onchange = fill; $('ib_circuit').onblur = fill;
-  $('ibSaveAdd').onclick = ()=>{
+  $('ibSaveAdd').onclick = async ()=>{
     const circuit = ibNormCircuit($('ib_circuit').value);
     const dueIso = $('ib_due').value;
     if(!circuit){ alert('กรุณากรอก Circuit'); return; }
@@ -1300,7 +1368,7 @@ function openIbAddDialog(){
     const kind = $('ib_kind').value;
     const row = { create: ibIsoToDmy($('ib_create').value), due: ibIsoToDmy(dueIso),
       order: $('ib_order').value.trim() || (/Change/.test(kind) ? 'Change' : 'New'), circuit, kind, manual:true };
-    const d = ibLoad();
+    const d = await ibFresh();
     const rom = $('ib_rom').value.trim(), hop = $('ib_hop').value.trim(), khwang = $('ib_khwang').value.trim();
     const hit = ibLookupCircuit(circuit);
     const st = $('ib_status').value;
@@ -1315,7 +1383,7 @@ function openIbAddDialog(){
       if(!rom){ alert('กรุณากรอก ROM'); return; }
       existing.rom = rom; existing.hop = hop; existing.khwang = khwang; existing.geoManual = true;
       if(st){ d.status = d.status || {}; d.status[ibStatusKey(existing)] = st; }
-      d.updatedAt = new Date().toISOString(); ibSave();
+      d.updatedAt = new Date().toISOString(); await ibSave();
       dlg.close(); renderContent();
       const box = document.getElementById('ibStatus');
       if(box) box.innerHTML = `<div class="card" style="color:#265c39; font-size:13px;">✓ ใส่ ROM / HOP_HOZ / OIV_KHWANG ให้ ${ibEsc(circuit)} Due Date ${ibEsc(row.due)} (แถวเดิมจากไฟล์ Export) แล้ว</div>`;
@@ -1327,7 +1395,7 @@ function openIbAddDialog(){
     if(d.deleted) d.deleted = d.deleted.filter(k=> k!==ibDupKey(row));
     d.exports.push(row);
     if(st){ d.status = d.status || {}; d.status[ibStatusKey(row)] = st; }
-    d.updatedAt = new Date().toISOString(); ibSave();
+    d.updatedAt = new Date().toISOString(); await ibSave();
     dlg.close(); renderContent();
     const box = document.getElementById('ibStatus');
     if(box) box.innerHTML = `<div class="card" style="color:#265c39; font-size:13px;">✓ เพิ่ม ${ibEsc(circuit)} Due Date ${ibEsc(row.due)} แล้ว</div>`;
@@ -1335,15 +1403,15 @@ function openIbAddDialog(){
 }
 // delete any row (from an Export file or added by hand). Rows from Export files are remembered in
 // d.deleted (Circuit + Due Date) so uploading the same file again does not bring them back.
-function ibDeleteRow(key){
-  const d = ibLoad();
+async function ibDeleteRow(key){
+  const d = await ibFresh();
   const idx = d.exports.findIndex(x=> ibStatusKey(x)===key);
   if(idx<0) return;
   const r = d.exports[idx];
   if(!confirm(`ลบ ${r.circuit} Due Date ${ibDateOnly(r.due)}${r.manual?' (เพิ่มเอง)':''} ?`)) return;
   d.exports.splice(idx,1); if(d.status) delete d.status[key];
   if(!r.manual){ d.deleted = d.deleted || []; const k = ibDupKey(r); if(!d.deleted.includes(k)) d.deleted.push(k); }
-  d.updatedAt = new Date().toISOString(); ibSave(); renderContent();
+  d.updatedAt = new Date().toISOString(); await ibSave(); renderContent();
   const box = document.getElementById('ibStatus');
   if(box) box.innerHTML = `<div class="card" style="color:#265c39; font-size:13px;">✓ ลบ ${ibEsc(r.circuit)} Due Date ${ibEsc(ibDateOnly(r.due))} แล้ว${r.manual?'':' (อัปโหลดไฟล์เดิมซ้ำจะไม่ถูกเพิ่มกลับ)'}</div>`;
 }
@@ -1412,11 +1480,16 @@ function bindInstallBmaEvents(c){
   const up = c.querySelector('#ibUpload'), fi = c.querySelector('#ibFileInput');
   if(up && fi){ up.onclick = ()=> fi.click(); fi.onchange = ()=>{ if(fi.files.length) ibHandleFiles(Array.from(fi.files)); }; }
   const ex = c.querySelector('#ibExport'); if(ex) ex.onclick = ()=> ibExportExcel();
-  c.querySelectorAll('[data-ibstatus]').forEach(el=> el.onchange = ()=>{
-    const d = ibLoad(); d.status = d.status || {};
-    if(el.value) d.status[el.dataset.ibstatus] = el.value; else delete d.status[el.dataset.ibstatus];
-    ibSave(); el.className = 'badge-select ' + ibStatusClass(el.value);
+  c.querySelectorAll('[data-ibstatus]').forEach(el=> el.onchange = async ()=>{
+    const v = el.value, k = el.dataset.ibstatus;
+    el.className = 'badge-select ' + ibStatusClass(v); el.disabled = true;
+    const d = await ibFresh(); d.status = d.status || {};
+    if(v) d.status[k] = v; else delete d.status[k];
+    d.updatedAt = new Date().toISOString();
+    await ibSave(); el.disabled = false;
   });
+  const lm = c.querySelector('#ibMergeLocal'); if(lm) lm.onclick = async ()=>{ lm.disabled = true; lm.innerHTML = 'กำลังรวม...'; await ibMergeLocal(); };
+  const ls = c.querySelector('#ibSkipLocal'); if(ls) ls.onclick = ()=> ibSkipLocal();
   const mb = c.querySelector('#ibMsgBtn'); if(mb) mb.onclick = ()=> openIbMsgDialog();
   const addb = c.querySelector('#ibAddRow'); if(addb) addb.onclick = ()=> openIbAddDialog();
   c.querySelectorAll('[data-ibdel]').forEach(el=> el.onclick = ()=> ibDeleteRow(el.dataset.ibdel));
@@ -1424,9 +1497,9 @@ function bindInstallBmaEvents(c){
   if(su && sfi){ su.onclick = ()=>{ sfi.value=''; sfi.click(); }; sfi.onchange = ()=>{ if(sfi.files[0]) ibHandleStatusFile(sfi.files[0]); }; }
   const sf = c.querySelector('#ibStatusForm'); if(sf) sf.onclick = ()=> ibDownloadStatusForm();
   const clr = c.querySelector('#ibClearExports');
-  if(clr) clr.onclick = ()=>{
+  if(clr) clr.onclick = async ()=>{
     if(!confirm('ล้างรายการ Export Operation ทั้งหมดในแท็บนี้? (ข้อมูลอ้างอิง MPLS ยังอยู่)')) return;
-    const d = ibLoad(); d.exports = []; d.exportFiles = []; d.status = {}; d.deleted = []; d.updatedAt = new Date().toISOString(); ibSave(); renderContent();
+    const d = await ibFresh(); d.exports = []; d.exportFiles = []; d.status = {}; d.deleted = []; d.updatedAt = new Date().toISOString(); await ibSave(); renderContent();
   };
   c.querySelectorAll('[data-ibk]').forEach(el=> el.onclick = ()=>{ ibKindFilter = el.dataset.ibk; renderContent(); });
   const s = c.querySelector('#ibSearch');
