@@ -870,7 +870,12 @@ function ibNormalizeExportRow(r){
   if(isChange) order = 'Change';
   else if(g('Customer Order')) order = `${g('Order')||'New'}:${g('Customer Order')}`;
   else order = g('Order') || 'New';
-  return { create:g('Create Date'), due:g('Due Date') || g('Due Date A'), order, circuit:g('Circuit'), kind };
+  // VLL files have Due Date A / Due Date B: Due Date B is the main one (fall back to A when B is empty or "-")
+  const dueB = g('Due Date B'); const dueA = g('Due Date A');
+  const due = g('Due Date') || (dueB && dueB!=='-' ? dueB : dueA);
+  const row = { create:g('Create Date'), due, order, circuit:g('Circuit'), kind };
+  if(isVll) row.dueA = dueA;
+  return row;
 }
 
 // text of an Export Operation CSV -> normalized rows
@@ -1081,10 +1086,10 @@ function viewInstallBma(){
           <td style="white-space:nowrap;">${ibEsc(r.rom)}</td>
           <td style="font-size:12px;">${ibEsc(r.hop)}</td>
           <td>${ibEsc(r.khwang)}</td>
-          <td>${(()=>{ const st=ibGetStatus(r); return `<select class="badge-select ${ibStatusClass(st)}" data-ibstatus="${ibEsc(ibStatusKey(r))}">
+          <td style="white-space:nowrap;"><div style="display:flex; flex-direction:column; align-items:flex-start; gap:6px;">${(()=>{ const st=ibGetStatus(r); return `<select class="badge-select ${ibStatusClass(st)}" data-ibstatus="${ibEsc(ibStatusKey(r))}">
             <option value="" ${st?'':'selected'}>— เลือก —</option>
             ${IB_STATUS.map(o=>`<option value="${o}" ${st===o?'selected':''}>${o}</option>`).join('')}
-          </select>`; })()}${r.manual?` <button class="btn btn-ghost btn-sm" data-ibdel="${ibEsc(ibStatusKey(r))}" title="ลบแถวที่เพิ่มเอง">🗑</button>`:''}</td>
+          </select>`; })()}<button class="btn btn-ghost btn-sm" data-ibdel="${ibEsc(ibStatusKey(r))}" title="ลบแถวนี้" style="flex-shrink:0;">🗑</button></div></td>
         </tr>`; }).join('')}</tbody>
       </table>` : `<div class="empty">ไม่มีรายการ ${IB_TARGET_ROM}</div>`}
     </div>`;
@@ -1116,8 +1121,8 @@ function ibFormDate(v){
   return '?'+t;
 }
 async function ibHandleStatusFile(file){
-  const st = document.getElementById('ibStatus');
-  const msg = (t,err)=>{ if(st) st.innerHTML = `<div class="card" style="color:${err?'#8a1f1f':'#265c39'}; font-size:13px;">${t}</div>`; };
+  // look the box up when writing: renderContent() replaces it, so a reference taken earlier is stale
+  const msg = (t,err)=>{ const st = document.getElementById('ibStatus'); if(st) st.innerHTML = `<div class="card" style="color:${err?'#8a1f1f':'#265c39'}; font-size:13px;">${t}</div>`; };
   let rows;
   try{
     // no cellDates: SheetJS Date objects can shift a day under Asia/Bangkok (see note near daysInMonth);
@@ -1174,8 +1179,8 @@ function ibReadFile(file, asText){
   return new Promise((res,rej)=>{ const fr=new FileReader(); fr.onload=()=>res(fr.result); fr.onerror=()=>rej(fr.error); asText? fr.readAsText(file,'utf-8') : fr.readAsArrayBuffer(file); });
 }
 async function ibHandleFiles(files){
-  const st = document.getElementById('ibStatus');
-  const msg = (t,err)=>{ if(st) st.innerHTML = `<div class="card" style="color:${err?'#8a1f1f':'#265c39'}; font-size:13px;">${t}</div>`; };
+  // look the box up when writing: renderContent() replaces it, so a reference taken earlier is stale
+  const msg = (t,err)=>{ const st = document.getElementById('ibStatus'); if(st) st.innerHTML = `<div class="card" style="color:${err?'#8a1f1f':'#265c39'}; font-size:13px;">${t}</div>`; };
   const d = ibLoad();
   let newExports = [], exportNames = [], mpls = null, mplsName = '', errors = [];
   for(const f of files){
@@ -1194,13 +1199,30 @@ async function ibHandleFiles(files){
   // a new MPLS file in the same batch is applied first, so the export rows are matched against it
   if(mpls){ d.roms = mpls.roms; d.hops = mpls.hops; d.lk = mpls.lk; d.mplsFile = mplsName; }
   // only rows whose circuit matches RSM2_BMA-East in the MPLS file are kept; the rest are dropped
-  let added = 0, skipped = 0, dropped = 0;
+  let added = 0, skipped = 0, dropped = 0, switchedB = 0, wasDeleted = 0;
+  const deletedSet = new Set(d.deleted||[]);
   if(exportNames.length){
     const matched = ibMerge({...d, exports:newExports});
     const seen = new Set(d.exports.map(ibDupKey));
     newExports.forEach((r,i)=>{
       if(matched[i].rom !== IB_TARGET_ROM){ dropped++; return; }
-      const k = ibDupKey(r); if(seen.has(k)){ skipped++; return; } seen.add(k); d.exports.push(r); added++; });
+      // VLL rows saved before the "Due Date B" rule used Due Date A: switch that old row to Due Date B
+      // (and carry its status over) instead of adding a second row
+      if(r.dueA !== undefined){
+        const old = d.exports.find(x=> x.dueA===undefined && ibIsVll(x.circuit, x.kind)
+          && ibCircuitKey(x.circuit, x.kind)===ibCircuitKey(r.circuit, r.kind) && ibDateOnly(x.due)===ibDateOnly(r.dueA));
+        if(old){
+          const oldKey = ibStatusKey(old), st = (d.status||{})[oldKey];
+          seen.delete(ibDupKey(old));
+          old.due = r.due; old.dueA = r.dueA;
+          if(st){ delete d.status[oldKey]; d.status[ibStatusKey(old)] = st; }
+          switchedB++;
+          if(seen.has(ibDupKey(old))){ d.exports.splice(d.exports.indexOf(old),1); return; }   // B row already there
+          seen.add(ibDupKey(old)); return;
+        }
+      }
+      const k = ibDupKey(r); if(deletedSet.has(k)){ wasDeleted++; return; }
+      if(seen.has(k)){ skipped++; return; } seen.add(k); d.exports.push(r); added++; });
     d.exportFiles = (d.exportFiles||[]).concat(exportNames.filter(n=> !(d.exportFiles||[]).includes(n)));
   }
   // a new MPLS file can move circuits out of BMA-East -> remove those rows too
@@ -1209,7 +1231,7 @@ async function ibHandleFiles(files){
   if(exportNames.length || mpls){ d.updatedAt = new Date().toISOString(); ibSave(); }
   renderContent();
   const parts = [];
-  if(exportNames.length) parts.push(`Export Operation ${exportNames.length} ไฟล์ (เพิ่มใหม่ ${added} รายการ, ซ้ำ Circuit+Due Date ข้าม ${skipped} รายการ, ไม่ใช่ ${IB_TARGET_ROM} ตัดออก ${dropped} รายการ)`);
+  if(exportNames.length) parts.push(`Export Operation ${exportNames.length} ไฟล์ (เพิ่มใหม่ ${added} รายการ, ซ้ำ Circuit+Due Date ข้าม ${skipped} รายการ, ไม่ใช่ ${IB_TARGET_ROM} ตัดออก ${dropped} รายการ${switchedB? `, VLL เปลี่ยนเป็น Due Date B ${switchedB} รายการ`:''}${wasDeleted? `, เคยลบไว้แล้ว ข้าม ${wasDeleted} รายการ`:''})`);
   if(mpls) parts.push(`MPLS pending ${Object.keys(mpls.lk).length} circuit` + (purged? ` (ตัดแถวเดิมที่ไม่ใช่ ${IB_TARGET_ROM} ออก ${purged} รายการ)` : ''));
   msg((parts.length? '✓ นำเข้า '+parts.join(' และ ') : 'ไม่มีไฟล์ที่นำเข้าได้') + (errors.length? '<br>⚠ '+errors.map(ibEsc).join('<br>⚠ ') : ''), !parts.length);
 }
@@ -1302,6 +1324,7 @@ function openIbAddDialog(){
     // keep the typed values only when they differ from (or there is no) MPLS lookup
     if(!hit || hit.rom!==rom || hit.hop!==hop || hit.khwang!==khwang){ row.rom = rom; row.hop = hop; row.khwang = khwang; }
     if((row.rom||(hit&&hit.rom))!==IB_TARGET_ROM && !confirm(`ROM ไม่ใช่ ${IB_TARGET_ROM} — แถวนี้จะไม่แสดงในแท็บนี้ ต้องการบันทึกต่อหรือไม่?`)) return;
+    if(d.deleted) d.deleted = d.deleted.filter(k=> k!==ibDupKey(row));
     d.exports.push(row);
     if(st){ d.status = d.status || {}; d.status[ibStatusKey(row)] = st; }
     d.updatedAt = new Date().toISOString(); ibSave();
@@ -1310,14 +1333,19 @@ function openIbAddDialog(){
     if(box) box.innerHTML = `<div class="card" style="color:#265c39; font-size:13px;">✓ เพิ่ม ${ibEsc(circuit)} Due Date ${ibEsc(row.due)} แล้ว</div>`;
   };
 }
-function ibDeleteManualRow(key){
+// delete any row (from an Export file or added by hand). Rows from Export files are remembered in
+// d.deleted (Circuit + Due Date) so uploading the same file again does not bring them back.
+function ibDeleteRow(key){
   const d = ibLoad();
-  const idx = d.exports.findIndex(x=> x.manual && ibStatusKey(x)===key);
+  const idx = d.exports.findIndex(x=> ibStatusKey(x)===key);
   if(idx<0) return;
   const r = d.exports[idx];
-  if(!confirm(`ลบ ${r.circuit} Due Date ${ibDateOnly(r.due)} ที่เพิ่มเอง?`)) return;
+  if(!confirm(`ลบ ${r.circuit} Due Date ${ibDateOnly(r.due)}${r.manual?' (เพิ่มเอง)':''} ?`)) return;
   d.exports.splice(idx,1); if(d.status) delete d.status[key];
+  if(!r.manual){ d.deleted = d.deleted || []; const k = ibDupKey(r); if(!d.deleted.includes(k)) d.deleted.push(k); }
   d.updatedAt = new Date().toISOString(); ibSave(); renderContent();
+  const box = document.getElementById('ibStatus');
+  if(box) box.innerHTML = `<div class="card" style="color:#265c39; font-size:13px;">✓ ลบ ${ibEsc(r.circuit)} Due Date ${ibEsc(ibDateOnly(r.due))} แล้ว${r.manual?'':' (อัปโหลดไฟล์เดิมซ้ำจะไม่ถูกเพิ่มกลับ)'}</div>`;
 }
 
 // ---- report message (text to paste into chat / email) ----
@@ -1391,14 +1419,14 @@ function bindInstallBmaEvents(c){
   });
   const mb = c.querySelector('#ibMsgBtn'); if(mb) mb.onclick = ()=> openIbMsgDialog();
   const addb = c.querySelector('#ibAddRow'); if(addb) addb.onclick = ()=> openIbAddDialog();
-  c.querySelectorAll('[data-ibdel]').forEach(el=> el.onclick = ()=> ibDeleteManualRow(el.dataset.ibdel));
+  c.querySelectorAll('[data-ibdel]').forEach(el=> el.onclick = ()=> ibDeleteRow(el.dataset.ibdel));
   const su = c.querySelector('#ibStatusUpload'), sfi = c.querySelector('#ibStatusFileInput');
   if(su && sfi){ su.onclick = ()=>{ sfi.value=''; sfi.click(); }; sfi.onchange = ()=>{ if(sfi.files[0]) ibHandleStatusFile(sfi.files[0]); }; }
   const sf = c.querySelector('#ibStatusForm'); if(sf) sf.onclick = ()=> ibDownloadStatusForm();
   const clr = c.querySelector('#ibClearExports');
   if(clr) clr.onclick = ()=>{
     if(!confirm('ล้างรายการ Export Operation ทั้งหมดในแท็บนี้? (ข้อมูลอ้างอิง MPLS ยังอยู่)')) return;
-    const d = ibLoad(); d.exports = []; d.exportFiles = []; d.status = {}; d.updatedAt = new Date().toISOString(); ibSave(); renderContent();
+    const d = ibLoad(); d.exports = []; d.exportFiles = []; d.status = {}; d.deleted = []; d.updatedAt = new Date().toISOString(); ibSave(); renderContent();
   };
   c.querySelectorAll('[data-ibk]').forEach(el=> el.onclick = ()=>{ ibKindFilter = el.dataset.ibk; renderContent(); });
   const s = c.querySelector('#ibSearch');
