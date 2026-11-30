@@ -845,6 +845,7 @@ let ibSearch = '';
 let ibKindFilter = 'all';
 let ibDueFrom = '', ibDueTo = '';   // yyyy-mm-dd from <input type=date>
 let ibDupOnly = false;
+let ibSort = {col:'due', dir:'asc'};   // click the Create Date / Due Date header to sort; click again to flip
 // pastel colours for circuits that appear on more than one row
 const IB_DUP_COLORS = [['#FDE2E4','#9B2335'],['#DCEBFF','#1F4E8C'],['#E2F5E5','#256B3A'],['#FFF1CC','#8A5A0C'],['#EDE3FF','#5B3A9C'],
   ['#D9F4F1','#0D5F57'],['#FFE3CF','#9A4A12'],['#F6DDF0','#8A2470'],['#E6EAF0','#3D4A5C'],['#E9F7C9','#4E6B10']];
@@ -919,10 +920,16 @@ function viewInstallBma(){
   const dupColor = {}; let ci = 0;
   all.forEach(r=>{ const k=ibCircuitKey(r.circuit, r.kind); if(cnt[k]>1 && !(k in dupColor)) dupColor[k] = IB_DUP_COLORS[ci++ % IB_DUP_COLORS.length]; });
   const dupCircuits = Object.keys(dupColor).length;
-  if(ibDupOnly){
-    list = list.filter(r=> dupColor[ibCircuitKey(r.circuit, r.kind)]);
-    list.sort((a,b)=> ibCircuitKey(a.circuit,a.kind).localeCompare(ibCircuitKey(b.circuit,b.kind)) || ibSortKey(a.due).localeCompare(ibSortKey(b.due)));
+  if(ibDupOnly) list = list.filter(r=> dupColor[ibCircuitKey(r.circuit, r.kind)]);
+  {
+    const sgn = ibSort.dir==='desc' ? -1 : 1;
+    const other = ibSort.col==='due' ? 'create' : 'due';
+    const byCol = (a,b)=> sgn*ibSortKey(a[ibSort.col]).localeCompare(ibSortKey(b[ibSort.col])) || ibSortKey(a[other]).localeCompare(ibSortKey(b[other]));
+    // "duplicates only" keeps rows of the same circuit together, sorted inside each group
+    list = list.slice().sort((a,b)=> (ibDupOnly ? ibCircuitKey(a.circuit,a.kind).localeCompare(ibCircuitKey(b.circuit,b.kind)) : 0) || byCol(a,b));
   }
+  const sortTh = (col, label)=>{ const on = ibSort.col===col; const arrow = on ? (ibSort.dir==='asc' ? '▲' : '▼') : '⇅';
+    return `<th data-ibsort="${col}" title="กดเพื่อเรียงตาม ${label}" style="cursor:pointer; user-select:none; white-space:nowrap; ${on?'color:var(--ink,#1b2433);':''}">${label} <span style="font-size:10px; ${on?'':'opacity:.45;'}">${arrow}</span></th>`; };
   const upd = d.updatedAt ? new Date(d.updatedAt).toLocaleString('th-TH') : '-';
 
   return `
@@ -989,7 +996,7 @@ function viewInstallBma(){
 
     <div class="card" style="overflow-x:auto;">
       ${list.length ? `<table>
-        <thead><tr><th>#</th><th>Create Date</th><th>Due Date</th><th>Order</th><th>Circuit</th><th>ROM</th><th>HOP_HOZ</th><th>OIV_KHWANG</th><th>Status</th></tr></thead>
+        <thead><tr><th>#</th>${sortTh('create','Create Date')}${sortTh('due','Due Date')}<th>Order</th><th>Circuit</th><th>ROM</th><th>HOP_HOZ</th><th>OIV_KHWANG</th><th>Status</th></tr></thead>
         <tbody>${list.map((r,i)=>{ const dc = dupColor[ibCircuitKey(r.circuit, r.kind)]; return `<tr>
           <td class="mono" style="${dc?`box-shadow:inset 4px 0 0 ${dc[1]};`:''}">${i+1}</td>
           <td class="mono" style="white-space:nowrap;">${ibEsc(ibDateOnly(r.create))}</td>
@@ -1322,8 +1329,10 @@ function bindInstallBmaEvents(c){
   const s = c.querySelector('#ibSearch');
   const df = c.querySelector('#ibDueFrom'); if(df) df.onchange = ()=>{ ibDueFrom = df.value; renderContent(); };
   const dt = c.querySelector('#ibDueTo'); if(dt) dt.onchange = ()=>{ ibDueTo = dt.value; renderContent(); };
+  c.querySelectorAll('[data-ibsort]').forEach(el=> el.onclick = ()=>{ const col = el.dataset.ibsort;
+    ibSort = ibSort.col===col ? {col, dir: ibSort.dir==='asc'?'desc':'asc'} : {col, dir:'asc'}; renderContent(); });
   const du = c.querySelector('#ibDupOnly'); if(du) du.onchange = ()=>{ ibDupOnly = du.checked; renderContent(); };
-  const cf = c.querySelector('#ibClearFilter'); if(cf) cf.onclick = ()=>{ ibSearch=''; ibDueFrom=''; ibDueTo=''; ibDupOnly=false; ibKindFilter='all'; renderContent(); };
+  const cf = c.querySelector('#ibClearFilter'); if(cf) cf.onclick = ()=>{ ibSearch=''; ibDueFrom=''; ibDueTo=''; ibDupOnly=false; ibSort={col:'due', dir:'asc'}; ibKindFilter='all'; renderContent(); };
   if(s){ s.oninput = ()=>{ ibSearch = s.value; const pos=s.selectionStart; renderContent(); const s2=document.getElementById('ibSearch'); if(s2){ s2.focus(); s2.setSelectionRange(pos,pos); } }; }
 }
 
