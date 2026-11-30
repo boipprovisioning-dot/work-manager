@@ -431,7 +431,7 @@ let state = {
   otYear: new Date().getFullYear(),
   apptFilter: 'all',
   apptSearch: '',
-  apptDate: '',
+  apptDate: fmtDate(new Date()), // open the appointment table on today's date by default
   apptDoneFilter: 'all',
   apptSortDir: 'asc',
   apptPage: 1,
@@ -3115,11 +3115,11 @@ async function setApptDone(apptId, doneStatus, confirmMsg){
 /* ---------------- SMC Monitor Link notification ---------------- */
 const SMC_TO_DEFAULT = 'Boonyalap Leearam; pakkawan.traisawasdi@ericsson.com; Penpak Jaikla; Saroj Keeratisathitporn; smc@truecorp.co.th; corpcare@trueinternet.co.th';
 const SMC_CC_DEFAULT = 'nsa-team@truecorp.co.th; DPO-FIX; bo-ip-pro@ericsson.com; prapapan.milintasoot@ericsson.com';
-let smcState = null; // { tab:'before'|'after', todayOnly:bool, selected:Set<apptId>, to, cc }
+let smcState = null; // { tab:'before'|'after', date:'YYYY-MM-DD'|'' (''=all dates), selected:Set<apptId>, to, cc }
 
 function smcCircuitPool(){
   let list = state.appointments.slice();
-  if(smcState.todayOnly){ const today = fmtDate(new Date()); list = list.filter(a=>a.date===today); }
+  if(smcState.date){ list = list.filter(a=>a.date===smcState.date); }
   list.sort((a,b)=> (a.date+(a.time||'')).localeCompare(b.date+(b.time||'')));
   return list;
 }
@@ -3170,7 +3170,7 @@ function smcBodyText(){
 }
 
 function openSmcMonitorDialog(){
-  smcState = { tab:'before', todayOnly:true, selected:new Set(), to:SMC_TO_DEFAULT, cc:SMC_CC_DEFAULT };
+  smcState = { tab:'before', date:fmtDate(new Date()), selected:new Set(), to:SMC_TO_DEFAULT, cc:SMC_CC_DEFAULT };
   renderSmcDialog();
 }
 
@@ -3182,7 +3182,7 @@ function renderSmcDialog(){
         <input type="checkbox" class="smc-circuit-chk" value="${a.id}" ${smcState.selected.has(a.id)?'checked':''} style="width:auto; margin-top:3px; flex:0 0 auto;">
         <span style="flex:1 1 0%; min-width:0; max-width:100%; overflow-wrap:anywhere; word-break:break-word; text-align:left;">${a.customer||'(ไม่ระบุ Circuit)'} <span class="mono" style="color:var(--slate-400); font-size:11px;">— ${dmy(a.date)}${a.time? ' '+a.time:''}</span></span>
       </label>`).join('')
-    : `<div class="empty" style="padding:4px 2px; font-size:12.5px;">ไม่มี Circuit ที่นัดหมาย${smcState.todayOnly? 'วันนี้':''}</div>`;
+    : `<div class="empty" style="padding:4px 2px; font-size:12.5px;">ไม่มี Circuit ที่นัดหมาย${smcState.date? (smcState.date===fmtDate(new Date())? 'วันนี้' : 'วันที่ '+dmy(smcState.date)) :''}</div>`;
 
   dlg.innerHTML = `
     <div class="dialog-head"><h3>แจ้งทีม SMC Monitor Link</h3><button class="icon-btn" id="dlgClose">✕</button></div>
@@ -3195,9 +3195,12 @@ function renderSmcDialog(){
       <div class="field">
         <label>รายการนัดนอกเวลาทำการ (Circuit)</label>
         <div style="display:flex; align-items:center; justify-content:space-between; margin:4px 0 8px 0; flex-wrap:wrap; gap:8px 12px;">
-          <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; font-weight:500; cursor:pointer; white-space:nowrap; flex-shrink:0;">
-            <input type="checkbox" id="smcTodayOnly" style="width:auto;" ${smcState.todayOnly?'checked':''}> แสดงเฉพาะวันนี้
-          </label>
+          <div style="display:flex; align-items:center; gap:6px; font-size:12.5px; font-weight:500; white-space:nowrap; flex-wrap:wrap;">
+            <span>วันที่</span>
+            <input type="date" id="smcDate" value="${smcState.date||''}" style="width:auto; padding:4px 8px; font-size:12.5px;">
+            <button class="btn btn-ghost btn-sm" id="smcDateToday" type="button">วันนี้</button>
+            <button class="btn btn-ghost btn-sm" id="smcDateAll" type="button" ${smcState.date?'':'style="background:var(--slate-100,#eef2f7);"'}>ทุกวัน</button>
+          </div>
           <div style="display:flex; gap:6px; flex-shrink:0;">
             <button class="btn btn-ghost btn-sm" id="smcSelectAll" type="button">เลือกทั้งหมด</button>
             <button class="btn btn-ghost btn-sm" id="smcClearAll" type="button">ล้างการเลือก</button>
@@ -3235,8 +3238,12 @@ function bindSmcDialogEvents(){
     el.onclick = ()=>{ captureEditable(); smcState.tab = el.dataset.smctab; renderSmcDialog(); };
   });
 
-  const todayChk = dlg.querySelector('#smcTodayOnly');
-  if(todayChk) todayChk.onchange = ()=>{ captureEditable(); smcState.todayOnly = todayChk.checked; renderSmcDialog(); };
+  const dateInp = dlg.querySelector('#smcDate');
+  if(dateInp) dateInp.onchange = ()=>{ captureEditable(); smcState.date = dateInp.value||''; renderSmcDialog(); };
+  const dateTodayBtn = dlg.querySelector('#smcDateToday');
+  if(dateTodayBtn) dateTodayBtn.onclick = ()=>{ captureEditable(); smcState.date = fmtDate(new Date()); renderSmcDialog(); };
+  const dateAllBtn = dlg.querySelector('#smcDateAll');
+  if(dateAllBtn) dateAllBtn.onclick = ()=>{ captureEditable(); smcState.date = ''; renderSmcDialog(); };
 
   dlg.querySelectorAll('.smc-circuit-chk').forEach(chk=>{
     chk.onchange = ()=>{
