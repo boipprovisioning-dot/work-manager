@@ -130,6 +130,7 @@
   select.badge-select.ref-pending{ background:var(--amber-dim); color:#8a5a0c; }
   select.badge-select.ref-completed{ background:var(--green-dim); color:#265c39; }
   select.badge-select.ref-cancel{ background:var(--red-dim); color:#8a1f1f; }
+  select.badge-select.ref-void{ background:#E4E6EA; color:#4a5363; }
 
   input,select,textarea{
     width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:7px;
@@ -1101,8 +1102,8 @@ function ibSortKey(v){ const m=String(v||'').match(/^(\d{1,2})\/(\d{1,2})\/(\d{4
 
 // show only the date part: "27/11/2026 09:00:00" -> "27/11/2026"
 function ibDateOnly(v){ return String(v||'').trim().split(/\s+/)[0]; }
-const IB_STATUS = ['Completed','Not Completed','Change due date'];
-function ibStatusClass(v){ return v==='Completed'?'ref-completed' : v==='Not Completed'?'ref-cancel' : v==='Change due date'?'ref-pending' : ''; }
+const IB_STATUS = ['Completed','Not Completed','Change due date','Cancel'];
+function ibStatusClass(v){ return v==='Completed'?'ref-completed' : v==='Not Completed'?'ref-cancel' : v==='Change due date'?'ref-pending' : v==='Cancel'?'ref-void' : ''; }
 function ibGetStatus(r){ const d=ibLoad(); return (d.status||{})[ibStatusKey(r)] || ''; }
 // per-row key (the same circuit can have two orders on the same due date)
 function ibStatusKey(r){ return ibDupKey(r)+'|'+String(r.order||''); }
@@ -1260,6 +1261,8 @@ function viewInstallBma(){
 function ibParseStatus(v){
   const t = String(v==null?'':v).trim().toLowerCase().replace(/\s+/g,' ');
   if(!t) return '';
+  // Cancel: "Cancel", "Cancelled", "canceled", "ยกเลิก", ...
+  if(/^cancel|ยกเลิก/.test(t)) return 'Cancel';
   // Change due date: "Change due date", "chang due date", "เลื่อน due date", "เลื่อนนัด", "เปลี่ยนวันนัด", ...
   if(/เลื่อน|เปลี่ยนวัน|due ?date|chang(e)? ?(of )?due|postpone|reschedul/.test(t)) return 'Change due date';
   // Not Completed: "Not Completed", "not complete", "incomplete", "ไม่เสร็จ", "ยังไม่เสร็จ", ...
@@ -1515,7 +1518,7 @@ function ibMsgForDate(isoDate){
   const rows = ibRows().filter(r=> ibSortKey(ibDateOnly(r.due)).trim()===isoDate);
   const total = rows.length;
   const n = st => rows.filter(r=> ibGetStatus(r)===st).length;
-  const done = n('Completed'), resched = n('Change due date'), notDone = n('Not Completed'), blank = total - done - resched - notDone;
+  const done = n('Completed'), resched = n('Change due date'), notDone = n('Not Completed'), cancelled = n('Cancel'), blank = total - done - resched - notDone - cancelled;
   const rest = total - done;
   const pct = x => total ? Math.round(x/total*100)+'%' : '0%';
   const c = x => x===1 ? 'circuit' : 'circuits';
@@ -1528,6 +1531,7 @@ function ibMsgForDate(isoDate){
       lines.push(`The remaining ${rest} ${c(rest)} (${pct(rest)}):`);
       if(resched) lines.push(`- ${resched} ${c(resched)} (${pct(resched)}) were rescheduled based on customer re-appointments.`);
       if(notDone) lines.push(`- ${notDone} ${c(notDone)} (${pct(notDone)}) not completed.`);
+      if(cancelled) lines.push(`- ${cancelled} ${c(cancelled)} (${pct(cancelled)}) cancelled.`);
       if(blank) lines.push(`- ${blank} ${c(blank)} (${pct(blank)}) pending status update.`);
     }
   }
@@ -1932,7 +1936,7 @@ function ibReportSummary(start, end){
   const grand = {total:rows.length}; cols.forEach(c=> grand[c] = rows.filter(r=>ibGetStatus(r)===c).length);
   return {rows, cols, dates, byDate, grand, label:c=> c||'ยังไม่ระบุ'};
 }
-const IB_REPORT_COLORS = {'Completed':'#D9EFD5','Not Completed':'#F8CBB8','Change due date':'#FFF200','':'#E6EAF0'};
+const IB_REPORT_COLORS = {'Completed':'#D9EFD5','Not Completed':'#F8CBB8','Change due date':'#FFF200','Cancel':'#D0D3D9','':'#E6EAF0'};
 function ibPct(n, t){ return t ? (n/t*100).toFixed(2)+'%' : '0.00%'; }
 function ibIsoToThai(isoDate){ const [y,m,d] = isoDate.split('-'); return `${d}/${m}/${y}`; }
 function viewIbReportCard(start, end){
@@ -2123,7 +2127,8 @@ function viewReport(){
   // 2) Install BMA-East (by Due Date)
   const IB = ibReportSummary(start, end);
   const ibDone = IB.grand['Completed']||0, ibChange = IB.grand['Change due date']||0;
-  const ibTarget = IB.rows.length;
+  const ibCancel = IB.grand['Cancel']||0;
+  const ibTarget = IB.rows.length - ibCancel;   // Cancel ไม่นับเป็น Target
   const ibRemain = ibTarget - ibDone;
   const ibPctV = ibTarget ? ibDone/ibTarget*100 : 0;
   const ibIso = r=> ibSortKey(ibDateOnly(r.due)).trim();
@@ -2171,7 +2176,7 @@ function viewReport(){
       foot:[{k:'ทั้งหมด',v:dbFmt(pwInRange.length)},{k:'Cancelled',v:dbFmt(pwCancelledCount)},{k:'ล่าสุด',v:dbLatest(B,pwTrend)}]},
     {no:2, color:1, title:'Install BMA-East', boxes:[{k:'Target',v:ibTarget},{k:'Completed',v:ibDone},{k:'Remaining',v:ibRemain}],
       pct:ibPctV, trendLabel:`Completed ตาม Due Date ${trendUnit}`, trend:ibTrend,
-      foot:[{k:'Not Completed',v:dbFmt(IB.grand['Not Completed']||0)},{k:'Change due date',v:dbFmt(ibChange)},{k:'ล่าสุด',v:dbLatest(ibB,ibTrend)}]},
+      foot:[{k:'Not Completed',v:dbFmt(IB.grand['Not Completed']||0)},{k:'Change due date',v:dbFmt(ibChange)},{k:'Cancel',v:dbFmt(ibCancel)},{k:'ล่าสุด',v:dbLatest(ibB,ibTrend)}]},
     {no:3, color:4, title:'นัดหมายติดตั้ง', boxes:[{k:'นัดหมาย',v:apptActive},{k:'เสร็จสิ้น',v:apptDoneCount},{k:'คงเหลือ',v:apptRemain}],
       pct:apptPct, trendLabel:`จำนวนนัดหมาย${trendUnit}`, trend:apptTrend,
       foot:[{k:'รอดำเนินการ',v:dbFmt(apptCounts.pending||0)},{k:'อนุมัติแล้ว',v:dbFmt(apptCounts.approved||0)},{k:'ยกเลิก',v:dbFmt(apptCounts.cancelled||0)}]},
