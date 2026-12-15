@@ -803,6 +803,7 @@ function showAuthScreen(mode, msg, msgType){
   const el = document.getElementById('authScreen');
   el.style.display = 'flex';
   if(mode==='register') el.innerHTML = registerScreenHtml(msg, msgType);
+  else if(mode==='forgot') el.innerHTML = forgotScreenHtml(msg, msgType);
   else el.innerHTML = loginScreenHtml(msg, msgType);
   bindAuthEvents(mode);
 }
@@ -812,6 +813,7 @@ function enterApp(){
   document.getElementById('app').style.display = 'flex';
   renderNav();
   renderContent();
+  if(session.user && session.user.mustChangePassword) openChangePasswordDialog(true);
 }
 
 function authMsgHtml(msg, msgType){
@@ -828,10 +830,40 @@ function loginScreenHtml(msg, msgType){
       ${authMsgHtml(msg, msgType)}
       <div class="field"><label>ชื่อผู้ใช้ (Username)</label><input id="li_username" placeholder="ชื่อผู้ใช้ของคุณ"></div>
       <div class="field"><label>รหัสผ่าน</label><input type="password" id="li_pass" placeholder="รหัสผ่าน"></div>
+      <div style="text-align:right; margin:-4px 0 6px;"><a id="goForgot" style="font-size:12px; color:var(--slate-400); cursor:pointer; text-decoration:underline;">ลืมรหัสผ่าน?</a></div>
       <button class="btn btn-amber" id="li_submit">เข้าสู่ระบบ</button>
       <div class="auth-switch">ยังไม่มีบัญชี? <a id="goRegister">ลงทะเบียนใช้งาน</a></div>
     </div>
   `;
+}
+// "ลืมรหัสผ่าน" — step 1: the user confirms username + the email on their account;
+// step 2: they set a new password and are logged straight in (no admin approval).
+// The reset time is recorded on the account (lastSelfReset) so admins can see it on ผู้ใช้งาน.
+let forgotVerifiedUserId = null; // set after step 1 succeeds, cleared when leaving the screen
+function forgotScreenHtml(msg, msgType){
+  const u = forgotVerifiedUserId ? state.users.find(x=>x.id===forgotVerifiedUserId) : null;
+  if(!u){
+    return `
+    <div class="auth-card">
+      <div class="brand has-logo"><div class="brand-logo" role="img" aria-label="Job Management"></div></div>
+      <div class="sub">ลืมรหัสผ่าน (ขั้นที่ 1/2) — กรอกชื่อผู้ใช้และ Email ที่ลงทะเบียนไว้</div>
+      ${authMsgHtml(msg, msgType)}
+      <div class="field"><label>ชื่อผู้ใช้ (Username)</label><input id="fg_username" placeholder="ชื่อผู้ใช้ของคุณ"></div>
+      <div class="field"><label>Email ที่ลงทะเบียนไว้</label><input type="email" id="fg_email" placeholder="name@example.com"></div>
+      <button class="btn btn-amber" id="fg_verify">ถัดไป</button>
+      <div class="auth-switch">นึกออกแล้ว? <a id="goLogin">กลับไปเข้าสู่ระบบ</a></div>
+    </div>`;
+  }
+  return `
+    <div class="auth-card">
+      <div class="brand has-logo"><div class="brand-logo" role="img" aria-label="Job Management"></div></div>
+      <div class="sub">ตั้งรหัสผ่านใหม่ (ขั้นที่ 2/2) สำหรับ <b class="mono">${u.username}</b></div>
+      ${authMsgHtml(msg, msgType)}
+      <div class="field"><label>รหัสผ่านใหม่</label><input type="password" id="fg_pass" placeholder="อย่างน้อย 6 ตัวอักษร"></div>
+      <div class="field"><label>ยืนยันรหัสผ่านใหม่</label><input type="password" id="fg_pass2" placeholder="พิมพ์รหัสผ่านใหม่อีกครั้ง"></div>
+      <button class="btn btn-amber" id="fg_submit">บันทึกและเข้าสู่ระบบ</button>
+      <div class="auth-switch"><a id="goLogin">ยกเลิก</a></div>
+    </div>`;
 }
 function registerScreenHtml(msg, msgType){
   return `
@@ -857,6 +889,51 @@ function registerScreenHtml(msg, msgType){
 }
 
 function bindAuthEvents(mode){
+  if(mode==='forgot'){
+    document.getElementById('goLogin').onclick = ()=>{ forgotVerifiedUserId = null; showAuthScreen('login'); };
+    const verifyBtn = document.getElementById('fg_verify');
+    if(verifyBtn){
+      verifyBtn.onclick = async ()=>{
+        const username = document.getElementById('fg_username').value.trim().toLowerCase();
+        const email = document.getElementById('fg_email').value.trim().toLowerCase();
+        if(!username || !email){ showAuthScreen('forgot','กรุณากรอกชื่อผู้ใช้และ Email'); return; }
+        const latestUsers = await loadList('users');
+        if(latestUsers.length) state.users = latestUsers;
+        const u = state.users.find(x=> (x.username||'').toLowerCase()===username && (x.email||'').trim().toLowerCase()===email);
+        if(!u){ showAuthScreen('forgot','ชื่อผู้ใช้หรือ Email ไม่ตรงกับข้อมูลในระบบ'); return; }
+        if(u.approved===false){ showAuthScreen('forgot','บัญชีนี้ยังไม่ได้รับการอนุมัติ — เข้าใช้ได้ด้วยรหัสผ่านที่ตั้งตอนลงทะเบียนหลังได้รับอนุมัติ'); return; }
+        forgotVerifiedUserId = u.id;
+        showAuthScreen('forgot');
+      };
+      const em = document.getElementById('fg_email');
+      if(em) em.addEventListener('keydown', e=>{ if(e.key==='Enter') verifyBtn.click(); });
+      return;
+    }
+    document.getElementById('fg_submit').onclick = async ()=>{
+      const pass = document.getElementById('fg_pass').value;
+      const pass2 = document.getElementById('fg_pass2').value;
+      if(!pass){ showAuthScreen('forgot','กรุณากรอกรหัสผ่านใหม่'); return; }
+      if(pass.length<6){ showAuthScreen('forgot','รหัสผ่านต้องมีอย่างน้อย 6 ตัวอักษร'); return; }
+      if(pass!==pass2){ showAuthScreen('forgot','รหัสผ่านทั้งสองช่องไม่ตรงกัน'); return; }
+      const id = forgotVerifiedUserId;
+      const passwordHash = await sha256(pass);
+      const latest = await updateItems('users', [id], x=>{
+        x.passwordHash = passwordHash;
+        x.lastSelfReset = new Date().toISOString();
+        delete x.resetRequest; delete x.mustChangePassword;
+      });
+      const me = latest.find(x=>x.id===id);
+      forgotVerifiedUserId = null;
+      if(!me){ showAuthScreen('login','ไม่พบบัญชีในระบบ'); return; }
+      session.user = me;
+      try{ localStorage.setItem('my-session', JSON.stringify({userId:me.id})); }catch(e){}
+      enterApp();
+      setTimeout(()=> alert('ตั้งรหัสผ่านใหม่เรียบร้อยแล้ว'), 50);
+    };
+    const p2 = document.getElementById('fg_pass2');
+    if(p2) p2.addEventListener('keydown', e=>{ if(e.key==='Enter') document.getElementById('fg_submit').click(); });
+    return;
+  }
   if(mode==='register'){
     document.getElementById('goLogin').onclick = ()=> showAuthScreen('login');
     document.getElementById('rg_submit').onclick = async ()=>{
@@ -881,6 +958,7 @@ function bindAuthEvents(mode){
     };
   } else {
     document.getElementById('goRegister').onclick = ()=> showAuthScreen('register');
+    document.getElementById('goForgot').onclick = ()=>{ forgotVerifiedUserId = null; showAuthScreen('forgot'); };
     document.getElementById('li_submit').onclick = async ()=>{
       const username = document.getElementById('li_username').value.trim().toLowerCase();
       const pass = document.getElementById('li_pass').value;
@@ -905,6 +983,10 @@ async function logout(){
   showAuthScreen('login');
 }
 
+// pending account approvals + pending password-reset requests (shown as a badge on the ผู้ใช้งาน menu)
+function usersPendingCount(){
+  return state.users.filter(u=> u.approved===false || (u.resetRequest && u.resetRequest.passwordHash)).length;
+}
 function renderNav(){
   const nav = document.getElementById('nav');
   const allowed = getAllowedRouteIds();
@@ -914,7 +996,7 @@ function renderNav(){
       ${ICONS[n.id]} <span>${n.label}</span><span class="ext">↗</span>
     </a>` : `
     <div class="nav-item ${state.route===n.id?'active':''}" data-route="${n.id}">
-      ${ICONS[n.id]} <span>${n.label}</span>
+      ${ICONS[n.id]} <span>${n.label}</span>${n.id==='users' && usersPendingCount()? `<span class="badge" style="margin-left:auto; background:var(--amber); color:#1b1b1b; font-weight:700;" title="รออนุมัติบัญชี/คำขอรีเซ็ตรหัสผ่าน">${usersPendingCount()}</span>` : ''}
     </div>`).join('') + navLinksHtml();
   nav.querySelectorAll('.nav-item[data-route]').forEach(el=>{
     el.addEventListener('click', ()=>{ state.route = el.dataset.route; document.body.classList.remove('nav-open'); renderNav(); renderContent(); window.scrollTo(0,0); });
@@ -930,9 +1012,14 @@ function renderNav(){
           <div style="color:#fff; font-size:13px; font-weight:600;">${session.user.name}</div>
           <span class="role-badge ${session.user.role}">${session.user.role==='admin'?'ผู้ดูแลระบบ':'ช่างหน้างาน'}</span>
         </div>
-        <button class="icon-btn" id="logoutBtn" title="ออกจากระบบ" style="color:var(--slate-300);">⏻</button>
+        <div style="display:flex; gap:2px;">
+          <button class="icon-btn" id="chgPassBtn" title="เปลี่ยนรหัสผ่าน" style="color:var(--slate-300);">🔑</button>
+          <button class="icon-btn" id="logoutBtn" title="ออกจากระบบ" style="color:var(--slate-300);">⏻</button>
+        </div>
       </div>
     `;
+    const cpb = document.getElementById('chgPassBtn');
+    if(cpb) cpb.onclick = ()=> openChangePasswordDialog(false);
     const lb = document.getElementById('logoutBtn');
     if(lb) lb.onclick = ()=>{ if(confirm('ออกจากระบบใช่หรือไม่?')) logout(); };
   }
@@ -5510,6 +5597,7 @@ function openLeaveDialog(existing){
 function viewUsers(){
   const pending = state.users.filter(u=>u.approved===false);
   const active = state.users.filter(u=>u.approved!==false);
+  const resetReqs = active.filter(u=>u.resetRequest && u.resetRequest.passwordHash);
   return `
     <div class="topbar">
       <div><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;"><h1>ผู้ใช้งาน</h1>${refreshTabBtnHtml('users')}</div><div class="sub">จัดการบัญชีผู้เข้าใช้เว็บนี้ (เฉพาะผู้ดูแลระบบ)</div></div>
@@ -5537,6 +5625,30 @@ function viewUsers(){
       </table>
     </div>` : ''}
 
+    ${resetReqs.length? `
+    <div class="card" style="border-left:3px solid var(--amber);">
+      <h3>คำขอรีเซ็ตรหัสผ่าน <span class="hint">${resetReqs.length} คำขอ — อนุมัติแล้วผู้ใช้จะเข้าสู่ระบบด้วยรหัสผ่านใหม่ที่เขาตั้งไว้</span></h3>
+      <table>
+        <thead><tr><th>ชื่อ</th><th>ชื่อผู้ใช้</th><th>Email</th><th>ขอเมื่อ</th><th></th></tr></thead>
+        <tbody>
+          ${resetReqs.map(u=>{
+            const t = new Date(u.resetRequest.requestedAt);
+            const when = isNaN(t) ? '-' : `${dmy(fmtDate(t))} ${String(t.getHours()).padStart(2,'0')}:${String(t.getMinutes()).padStart(2,'0')}`;
+            return `
+            <tr>
+              <td style="font-weight:600;">${u.name}</td>
+              <td class="mono">${u.username}</td>
+              <td>${u.email||'-'}</td>
+              <td class="mono">${when}</td>
+              <td style="white-space:nowrap;">
+                <button class="btn btn-amber btn-sm" data-approvereset="${u.id}">✓ อนุมัติรีเซ็ต</button>
+                <button class="btn btn-danger btn-sm" data-rejectreset="${u.id}">ปฏิเสธ</button>
+              </td>
+            </tr>`;}).join('')}
+        </tbody>
+      </table>
+    </div>` : ''}
+
     <div class="card">
       <h3>บัญชีผู้ใช้งาน</h3>
       ${active.length? `
@@ -5546,11 +5658,12 @@ function viewUsers(){
           ${active.map(u=>`
             <tr>
               <td style="font-weight:600;">${u.name} ${u.id===session.user.id? '<span class="hint" style="font-weight:400;">(คุณ)</span>':''}</td>
-              <td class="mono">${u.username}</td>
+              <td class="mono">${u.username}${u.lastSelfReset? `<div style="font-family:inherit; font-size:10.5px; color:var(--slate-400); margin-top:2px;">รีเซ็ตรหัสเอง: ${(()=>{const t=new Date(u.lastSelfReset); return isNaN(t)?'-':`${dmy(fmtDate(t))} ${String(t.getHours()).padStart(2,'0')}:${String(t.getMinutes()).padStart(2,'0')}`;})()}</div>` : ''}</td>
               <td>${u.email||'-'}</td>
               <td><span class="role-badge ${u.role}">${u.role==='admin'?'ผู้ดูแลระบบ':'ช่างหน้างาน'}</span></td>
               <td style="white-space:nowrap;">
                 <button class="btn btn-ghost btn-sm" data-edituser="${u.id}">แก้ไข</button>
+                <button class="btn btn-ghost btn-sm" data-resetpass="${u.id}">🔑 รีเซ็ตรหัสผ่าน</button>
                 ${u.id!==session.user.id? `<button class="btn btn-danger btn-sm" data-deluser="${u.id}">ลบ</button>` : ''}
               </td>
             </tr>`).join('')}
@@ -5602,7 +5715,7 @@ function openUserDialog(existing){
     let record;
     if(existing){
       record = Object.assign({}, existing, { name, role, email });
-      if(pass) record.passwordHash = await sha256(pass);
+      if(pass){ record.passwordHash = await sha256(pass); delete record.resetRequest; }
       if(session.user.id===existing.id) session.user = record;
     } else {
       const passwordHash = await sha256(pass);
@@ -5613,6 +5726,105 @@ function openUserDialog(existing){
   };
 }
 
+
+// generates a readable temporary password (no look-alike characters such as 0/O, 1/l/I)
+function genTempPassword(len=10){
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  const buf = new Uint32Array(len); crypto.getRandomValues(buf);
+  return Array.from(buf, n=> chars[n % chars.length]).join('');
+}
+
+// admin: set a temporary password for a user; the user must change it at next login
+function openAdminResetPasswordDialog(u){
+  if(!u) return;
+  const dlg = document.getElementById('dlg');
+  const temp = genTempPassword();
+  dlg.innerHTML = `
+    <div class="dialog-head"><h3>รีเซ็ตรหัสผ่าน — ${u.name}</h3><button class="icon-btn" id="dlgClose">✕</button></div>
+    <div class="dialog-body">
+      <div style="font-size:12.5px; color:var(--slate-400); margin-bottom:10px;">ตั้งรหัสผ่านชั่วคราวให้ <b class="mono">${u.username}</b> แล้วแจ้งให้ผู้ใช้ทราบ ผู้ใช้จะถูกบังคับให้ตั้งรหัสผ่านใหม่ทันทีที่เข้าสู่ระบบครั้งถัดไป</div>
+      <div class="field"><label>รหัสผ่านชั่วคราว</label>
+        <div style="display:flex; gap:6px;">
+          <input id="rp_pass" class="mono" value="${temp}" style="flex:1;">
+          <button class="btn btn-ghost btn-sm" id="rp_gen" type="button">สุ่มใหม่</button>
+          <button class="btn btn-ghost btn-sm" id="rp_copy" type="button">คัดลอก</button>
+        </div>
+      </div>
+      ${u.resetRequest? `<div style="font-size:12px; color:var(--slate-400);">หมายเหตุ: ผู้ใช้นี้มีคำขอรีเซ็ตค้างอยู่ — การตั้งรหัสชั่วคราวจะยกเลิกคำขอนั้น</div>` : ''}
+    </div>
+    <div class="dialog-foot">
+      <button class="btn btn-ghost" id="dlgCancel">ยกเลิก</button>
+      <button class="btn btn-amber" id="rp_save">ตั้งรหัสผ่านชั่วคราว</button>
+    </div>
+  `;
+  dlg.showModal();
+  dlg.querySelector('#dlgClose').onclick=()=>dlg.close();
+  dlg.querySelector('#dlgCancel').onclick=()=>dlg.close();
+  dlg.querySelector('#rp_gen').onclick=()=>{ dlg.querySelector('#rp_pass').value = genTempPassword(); };
+  dlg.querySelector('#rp_copy').onclick=async ()=>{
+    const v = dlg.querySelector('#rp_pass').value;
+    try{ await navigator.clipboard.writeText(v); dlg.querySelector('#rp_copy').textContent='คัดลอกแล้ว ✓'; }
+    catch(e){ dlg.querySelector('#rp_pass').select(); }
+  };
+  dlg.querySelector('#rp_save').onclick = async ()=>{
+    const pass = dlg.querySelector('#rp_pass').value;
+    if(pass.length<6){ alert('รหัสผ่านต้องมีอย่างน้อย 6 ตัวอักษร'); return; }
+    const passwordHash = await sha256(pass);
+    const isSelf = session.user && session.user.id===u.id;
+    await updateItems('users', [u.id], x=>{ x.passwordHash = passwordHash; delete x.resetRequest; if(isSelf) delete x.mustChangePassword; else x.mustChangePassword = true; });
+    if(isSelf) session.user = state.users.find(x=>x.id===u.id) || session.user;
+    dlg.close(); renderContent();
+    alert(`ตั้งรหัสผ่านชั่วคราวให้ ${u.username} แล้ว\nรหัสผ่าน: ${pass}\n\nกรุณาแจ้งผู้ใช้ทางช่องทางที่ปลอดภัย`);
+  };
+}
+
+// logged-in user: change own password (forced=true after an admin reset — cannot be dismissed)
+function openChangePasswordDialog(forced){
+  if(!session.user) return;
+  const dlg = document.getElementById('dlg');
+  dlg.innerHTML = `
+    <div class="dialog-head"><h3>${forced?'กรุณาตั้งรหัสผ่านใหม่':'เปลี่ยนรหัสผ่าน'}</h3>${forced?'':'<button class="icon-btn" id="dlgClose">✕</button>'}</div>
+    <div class="dialog-body">
+      ${forced? `<div style="font-size:12.5px; color:var(--slate-400); margin-bottom:10px;">ผู้ดูแลระบบรีเซ็ตรหัสผ่านของคุณ กรุณาตั้งรหัสผ่านใหม่ก่อนใช้งานต่อ</div>` : ''}
+      <div class="field"><label>${forced?'รหัสผ่านชั่วคราว (ที่ได้รับจากผู้ดูแลระบบ)':'รหัสผ่านปัจจุบัน'}</label><input type="password" id="cp_old"></div>
+      <div class="field"><label>รหัสผ่านใหม่</label><input type="password" id="cp_new" placeholder="อย่างน้อย 6 ตัวอักษร"></div>
+      <div class="field"><label>ยืนยันรหัสผ่านใหม่</label><input type="password" id="cp_new2"></div>
+      <div id="cp_msg"></div>
+    </div>
+    <div class="dialog-foot">
+      ${forced? `<button class="btn btn-ghost" id="cp_logout">ออกจากระบบ</button>` : `<button class="btn btn-ghost" id="dlgCancel">ยกเลิก</button>`}
+      <button class="btn btn-amber" id="cp_save">บันทึกรหัสผ่านใหม่</button>
+    </div>
+  `;
+  dlg.showModal();
+  if(forced){
+    dlg.oncancel = (e)=> e.preventDefault(); // block Esc while a password change is required
+    dlg.querySelector('#cp_logout').onclick=()=>{ dlg.oncancel=null; dlg.close(); logout(); };
+  } else {
+    dlg.oncancel = null;
+    dlg.querySelector('#dlgClose').onclick=()=>dlg.close();
+    dlg.querySelector('#dlgCancel').onclick=()=>dlg.close();
+  }
+  const msg = (t)=>{ dlg.querySelector('#cp_msg').innerHTML = `<div class="auth-error" style="margin:4px 0 0;">${t}</div>`; };
+  dlg.querySelector('#cp_save').onclick = async ()=>{
+    const oldP = dlg.querySelector('#cp_old').value;
+    const n1 = dlg.querySelector('#cp_new').value;
+    const n2 = dlg.querySelector('#cp_new2').value;
+    if(!oldP || !n1){ msg('กรุณากรอกข้อมูลให้ครบ'); return; }
+    if(n1.length<6){ msg('รหัสผ่านใหม่ต้องมีอย่างน้อย 6 ตัวอักษร'); return; }
+    if(n1!==n2){ msg('รหัสผ่านใหม่ทั้งสองช่องไม่ตรงกัน'); return; }
+    if(n1===oldP){ msg('รหัสผ่านใหม่ต้องไม่ซ้ำกับรหัสผ่านเดิม'); return; }
+    const latest = await loadList('users');
+    const me = latest.find(x=>x.id===session.user.id);
+    if(!me){ msg('ไม่พบบัญชีของคุณในระบบ'); return; }
+    if(me.passwordHash !== await sha256(oldP)){ msg(forced?'รหัสผ่านชั่วคราวไม่ถูกต้อง':'รหัสผ่านปัจจุบันไม่ถูกต้อง'); return; }
+    const newHash = await sha256(n1);
+    await updateItems('users', [me.id], x=>{ x.passwordHash = newHash; delete x.mustChangePassword; delete x.resetRequest; });
+    session.user = state.users.find(x=>x.id===me.id) || session.user;
+    dlg.oncancel = null; dlg.close();
+    alert('เปลี่ยนรหัสผ่านเรียบร้อยแล้ว');
+  };
+}
 
 /* ================= TEAM ================= */
 function viewTeam(){
@@ -6180,6 +6392,21 @@ function bindContentEvents(){
   c.querySelectorAll('[data-approveuser]').forEach(el=> el.onclick= async ()=>{
     const u = state.users.find(x=>x.id===el.dataset.approveuser);
     if(u){ await updateItems('users', [el.dataset.approveuser], x=>{ x.approved = true; }); renderContent(); }
+  });
+  c.querySelectorAll('[data-resetpass]').forEach(el=> el.onclick=()=> openAdminResetPasswordDialog(state.users.find(x=>x.id===el.dataset.resetpass)));
+  c.querySelectorAll('[data-approvereset]').forEach(el=> el.onclick= async ()=>{
+    const u = state.users.find(x=>x.id===el.dataset.approvereset);
+    if(!u || !confirm(`อนุมัติให้ ${u.username} ใช้รหัสผ่านใหม่ที่ขอไว้?`)) return;
+    await updateItems('users', [u.id], x=>{
+      if(x.resetRequest && x.resetRequest.passwordHash){ x.passwordHash = x.resetRequest.passwordHash; }
+      delete x.resetRequest; delete x.mustChangePassword;
+    });
+    renderContent();
+  });
+  c.querySelectorAll('[data-rejectreset]').forEach(el=> el.onclick= async ()=>{
+    if(!confirm('ปฏิเสธคำขอรีเซ็ตรหัสผ่านนี้? (รหัสผ่านเดิมของผู้ใช้จะยังใช้ได้)')) return;
+    await updateItems('users', [el.dataset.rejectreset], x=>{ delete x.resetRequest; });
+    renderContent();
   });
   c.querySelectorAll('[data-deluser]').forEach(el=> el.onclick= async ()=>{
     if(!confirm('ลบผู้ใช้งานนี้?')) return;
