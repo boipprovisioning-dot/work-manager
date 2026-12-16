@@ -497,13 +497,14 @@ function keyToStateField(key){
     'users':'users',
     'install-bma':'installBma',
     'links':'links',
+    'reschedules':'reschedules',
   }[key];
 }
 // which server-side keys back each tab, used by the per-tab refresh button
 const ROUTE_DATA_KEYS = {
   overview: ['employees','shifts','appointments','leaves'],
   calendar: ['employees','shifts','leaves'],
-  report: ['employees','shifts','appointments','ot-entries','leaves','planworks','pwtcm','artifacts','install-bma'],
+  report: ['employees','shifts','appointments','ot-entries','leaves','planworks','pwtcm','artifacts','install-bma','reschedules'],
   schedule: ['employees','shifts'],
   appt: ['employees','appointments'],
   installbma: ['install-bma'],
@@ -515,6 +516,7 @@ const ROUTE_DATA_KEYS = {
   team: ['employees'],
   users: ['users'],
   links: ['links'],
+  reschedule: ['reschedules'],
 };
 function refreshTabBtnHtml(route){
   return `<button class="btn btn-ghost btn-sm" data-refresh-route="${route}" title="ดึงข้อมูลล่าสุดจากเซิร์ฟเวอร์">⟳ รีเฟรช</button>`;
@@ -551,6 +553,8 @@ function subscribeRealtime(){
         // อัปเดตเฉพาะเนื้อหาบนหน้าจอ ไม่ไปยุ่งกับฟอร์ม/ไดอะล็อกที่กำลังเปิดอยู่ (dialog อยู่นอก #content)
         if(session.user && document.getElementById('app').style.display !== 'none'){
           renderNav();
+          const ae = document.activeElement;
+          if(state.route==='reschedule' && state.rsTab==='form' && ae && ae.closest && ae.closest('#content')) return;
           renderContent();
         }
       })
@@ -570,6 +574,9 @@ let state = {
   artifacts: [],     // {id, reqDate, circuit, requestor, urgentReason, owner, phone, email, dueDate, statusOfcl, statusArtifact, comment}
   users: [],         // {id, username, passwordHash, name, role: 'admin'|'staff'}
   links: [],        // {id, name, url, category, description}
+  reschedules: [],  // เลื่อนนัดติดตั้ง — ดูโครงสร้าง record ที่หัวข้อ "เลื่อนนัดติดตั้ง"
+  rsTab: '', rsDraft: null, rsFlash: '', rsSearch: '', rsStaffFilter: '', rsStatusFilter: 'all',
+  rsDateFrom: '', rsDateTo: '', rsPage: 1, rsPageSize: 10,
   route: 'report',
   weekStart: startOfWeek(new Date()),
   schedJump: null,
@@ -678,6 +685,7 @@ const LEAVE_TYPES = ['ลาป่วย','ลากิจ','ลาพักร�
 const LEAVE_COLORS = {'ลาป่วย':'#DA5B5B','ลากิจ':'#F2A93B','ลาพักร้อน':'#159E93','ลาคลอด':'#6E62C9','อื่นๆ':'#8A97AC'};
 
 const ICONS = {
+  reschedule:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4"/><path d="M9 15h6M13 13l2 2-2 2"/></svg>',
   installbma:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-6.2-7-11.5A7 7 0 0119 9.5C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>',
   overview:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>',
   schedule:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4"/></svg>',
@@ -703,6 +711,7 @@ const NAV = [
   {id:'report', label:'รายงาน'},
   {id:'schedule', label:'ตารางเวร'},
   {id:'appt', label:'นัดหมายติดตั้ง'},
+  {id:'reschedule', label:'เลื่อนนัดติดตั้ง(BBTec)'},
   {id:'installbma', label:'Install BMA-East'},
   {id:'planwork', label:'Planwork'},
   {id:'pwtcm', label:'Planwork&TCM(voice)'},
@@ -710,14 +719,13 @@ const NAV = [
   {id:'ot', label:'ชั่วโมง OT'},
   {id:'leave', label:'ตารางคนลา'},
   {id:'team', label:'รายชื่อทีม'},
-  {id:'links', label:'Web Change Due Date', adminOnly:true, url:'https://boipprovisioning-dot.github.io/change-due-date/admin.html'},
   {id:'autoping', label:'Auto Ping test', adminOnly:true, url:'http://bdc.true.th/serviceproof/login'},
   {id:'edc', label:'Exact Device Configuration (EDC)', adminOnly:true, url:'http://bdc.true.th/EDC/login'},
   {id:'users', label:'ผู้ใช้งาน', adminOnly:true},
 ];
 
 // ช่างหน้างาน (field technician role) only ever sees these tabs
-const TECH_ALLOWED_ROUTES = ['calendar', 'appt'];
+const TECH_ALLOWED_ROUTES = ['calendar', 'appt', 'reschedule'];
 function getAllowedRouteIds(){
   if(session.user && session.user.role==='admin') return NAV.map(n=>n.id);
   return TECH_ALLOWED_ROUTES;
@@ -731,9 +739,10 @@ async function sha256(text){
 }
 
 async function init(){
-  const [employees, shifts, appointments, otEntries, leaves, planworks, pwtcm, artifacts, users, installBma, links] = await Promise.all([
-    loadList('employees'), loadList('shifts'), loadList('appointments'), loadList('ot-entries'), loadList('leaves'), loadList('planworks'), loadList('pwtcm'), loadList('artifacts'), loadList('users'), loadList('install-bma'), loadList('links')
+  const [employees, shifts, appointments, otEntries, leaves, planworks, pwtcm, artifacts, users, installBma, links, reschedules] = await Promise.all([
+    loadList('employees'), loadList('shifts'), loadList('appointments'), loadList('ot-entries'), loadList('leaves'), loadList('planworks'), loadList('pwtcm'), loadList('artifacts'), loadList('users'), loadList('install-bma'), loadList('links'), loadList('reschedules')
   ]);
+  state.reschedules = reschedules;
   state.employees = employees;
   state.shifts = shifts;
   state.appointments = appointments;
@@ -1717,6 +1726,7 @@ function renderContent(){
   else if(state.route==='team') c.innerHTML = viewTeam();
   else if(state.route==='users') c.innerHTML = viewUsers();
   else if(state.route==='links') c.innerHTML = viewLinks();
+  else if(state.route==='reschedule') c.innerHTML = viewReschedule();
   bindContentEvents();
 }
 
@@ -1997,8 +2007,10 @@ function computeReportData(){
     totalLeaveDays += days;
   });
 
+  const rs = rsReportData(start, end);
+
   return {
-    start, end, label,
+    start, end, label, rs,
     shiftsInRange, shiftTotals,
     apptsInRange, apptCounts, apptDoneCount,
     pwInRange, pwByType, pwCompletedCount, pwCancelledCount,
@@ -2063,6 +2075,7 @@ function ibReportSheetRows(start, end){
 const DB_PALETTE = [
   {c:'#7C5CE0', bg:'#EFEBFC'}, {c:'#F07F3C', bg:'#FDEDE3'}, {c:'#E3A51A', bg:'#FDF4DC'},
   {c:'#EC5F8F', bg:'#FCE6EE'}, {c:'#4A90E2', bg:'#E6F0FC'}, {c:'#2FB58A', bg:'#E1F5EE'},
+  {c:'#0E8C9A', bg:'#DDF2F4'},
 ];
 const MONTH_SHORT_TH = ['ม.ค.','ก.พ.','มี.ค.','เม.ย.','พ.ค.','มิ.ย.','ก.ค.','ส.ค.','ก.ย.','ต.ค.','พ.ย.','ธ.ค.'];
 // trend buckets for the selected range: months for "year", days otherwise ("day" shows the 7 days ending that day)
@@ -2178,7 +2191,7 @@ function viewPwCatSection(pwInRange, B, trendUnit){
   return `
     <div class="db-sec-head" style="margin-top:18px;"><h2>Planwork แยกประเภท: ${names}</h2><span>จัดกลุ่มจาก Work Type + Detail${D.otherCount?` · งานอื่น ${D.otherCount} รายการไม่นับรวม`:''}</span></div>
     <div class="db-main">
-      <div class="db-projects">${cats.map((o,i)=>card(o, 8+i)).join('')}</div>
+      <div class="db-projects">${cats.map((o,i)=>card(o, 9+i)).join('')}</div>
       <div class="db-side">
         <div class="db-panel" style="text-align:center;">
           <h3>Planwork by Type Progress</h3>
@@ -2203,6 +2216,9 @@ function viewReport(){
   const {start, end, label, shiftsInRange, shiftTotals, apptsInRange, apptCounts, apptDoneCount, pwInRange, pwByType, pwCompletedCount, pwCancelledCount, pwtcmInRange, pwtcmGroupKeys, pwtcmPwCount, pwtcmTcmCount, pwtcmSrCount, pwtcmCircuitCount, pwtcmGroupSummary, otInRange, otTotals, otSumAll, otWeightedTotals, otWeightedSumAll, leavesInRange, leaveDaysByEmp, leaveDaysByType, totalLeaveDays} = computeReportData();
   const B = dbBuckets(start, end);
   const trendUnit = state.reportPeriod==='year' ? 'รายเดือน' : 'รายวัน';
+  const RS = rsReportData(start, end);
+  const rsTrend = dbTrend(B, RS.list, r=>rsLocalDate(r.createdAt));
+  const rsTopReason = RS.byReason[0];
   const empName = id=> (state.employees.find(e=>e.id===id)||{}).name || '-';
   const topOf = obj=>{ const e = Object.entries(obj).sort((a,b)=>b[1]-a[1])[0]; return e ? e : null; };
 
@@ -2250,12 +2266,13 @@ function viewReport(){
   const leaveMax = Math.max(1, ...leaveTypes.map(t=>leaveDaysByType[t]));
 
   const kpis = [
-    {k:'งานที่ติดตาม', v:dbFmt(6), s:'Workstreams ในหน้านี้', c:'#7C5CE0'},
+    {k:'งานที่ติดตาม', v:dbFmt(7), s:'Workstreams ในหน้านี้', c:'#7C5CE0'},
     {k:'Planwork Completed', v:dbFmt(pwCompletedCount), s:`${pwPct.toFixed(1)}% ของ ${dbFmt(pwTarget)} งาน`, c:'#2FB58A'},
     {k:'Install BMA-East Completed', v:dbFmt(ibDone), s:`${ibPctV.toFixed(1)}% ของ ${dbFmt(ibTarget)} วงจร`, c:'#F07F3C'},
     {k:'นัดหมายเสร็จสิ้น', v:dbFmt(apptDoneCount), s:`จากนัดหมาย ${dbFmt(apptsInRange.length)} รายการ`, c:'#4A90E2'},
     {k:'ชั่วโมง OT รวม', v:dbFmt(otSumAll,1), s:`เทียบเท่า ${dbFmt(otWeightedSumAll,1)} ชม. (คูณแรง)`, c:'#E3A51A'},
     {k:'วันลารวม', v:dbFmt(totalLeaveDays), s:`${leavesInRange.length} ใบลา`, c:'#EC5F8F'},
+    {k:'เลื่อนนัดติดตั้ง', v:dbFmt(RS.total), s:`แจ้งผลแล้ว ${dbFmt(RS.sent)} · รอ ${dbFmt(RS.pending)}`, c:'#0E8C9A'},
   ];
 
   const cards = [
@@ -2277,6 +2294,9 @@ function viewReport(){
     {no:6, color:2, title:'ชั่วโมง OT', badge:'Volume', boxes:[{k:'ชั่วโมง',v:0,fmt:dbFmt(otSumAll,1)},{k:'เทียบเท่า',v:0,fmt:dbFmt(otWeightedSumAll,1)},{k:'รายการ',v:otInRange.length}],
       pct:null, trendLabel:`ชั่วโมง OT ${trendUnit}`, trend:otTrend,
       foot:[{k:'OT มากสุด',v: otTop ? empName(otTop[0]) : '-'},{k:'ชั่วโมง',v: otTop ? dbFmt(otTop[1],1) : '-'},{k:'ล่าสุด',v:dbLatest(B,otTrend,1)}]},
+    {no:7, color:6, title:'เลื่อนนัดติดตั้ง', boxes:[{k:'รายการ',v:RS.total},{k:'แจ้งผลแล้ว',v:RS.sent},{k:'รอดำเนินการ',v:RS.pending}],
+      pct: RS.total ? RS.sent/RS.total*100 : 0, barLabel:'แจ้งผลแล้ว', trendLabel:`จำนวนเลื่อนนัด${trendUnit}`, trend:rsTrend,
+      foot:[{k:'Circuit ไม่ซ้ำ',v:dbFmt(RS.circuits)},{k:'เหตุผลหลัก',v: rsTopReason ? `${rsCode(rsTopReason[0])} (${rsTopReason[1].total})` : '-'},{k:'ล่าสุด',v:dbLatest(B,rsTrend)}]},
   ];
   // treat the volume cards' "no data" state from their first box
   cards.forEach(c=>{ if(c.badge==='Volume' && !c.trend.some(Boolean) && !c.boxes[0].v && !(c.boxes[0].fmt && c.boxes[0].fmt!=='0.0')) c.badge='ไม่มีข้อมูล'; });
@@ -2333,7 +2353,7 @@ function viewReport(){
         </div>
         <div class="db-panel">
           <div class="db-proj-head">
-            <span class="db-num" style="background:#FCE6EE; color:#EC5F8F;">07</span>
+            <span class="db-num" style="background:#FCE6EE; color:#EC5F8F;">08</span>
             <div class="db-proj-title">สรุปวันลา</div>
             <span class="db-badge" style="background:#FCE6EE; color:#EC5F8F;">${dbFmt(totalLeaveDays)} วัน</span>
           </div>
@@ -2349,7 +2369,7 @@ function viewReport(){
     ${viewPwCatSection(pwInRange, B, trendUnit)}
 
     <details class="db-details">
-      <summary>📋 ตารางรายละเอียด (เวร · นัดหมาย · Planwork · Planwork&amp;TCM · Install BMA-East · OT · วันลา)</summary>
+      <summary>📋 ตารางรายละเอียด (เวร · นัดหมาย · เลื่อนนัด · Planwork · Planwork&amp;TCM · Install BMA-East · OT · วันลา)</summary>
       <div style="margin-top:14px;">${viewReportDetailTables({start, end, shiftTotals, pwtcmGroupKeys, pwtcmPwCount, pwtcmTcmCount, pwtcmSrCount, apptsInRange, apptCounts, apptDoneCount, pwInRange, pwByType, pwCompletedCount, pwCancelledCount, pwtcmInRange, pwtcmGroupSummary, pwtcmCircuitCount, otTotals, otSumAll, otWeightedTotals, leaveDaysByEmp, leaveDaysByType, totalLeaveDays})}</div>
     </details>
     </div>
@@ -2420,6 +2440,8 @@ function viewReportDetailTables(d){
 
     ${viewIbReportCard(start, end)}
 
+    ${rsReportCard(start, end)}
+
     <div class="card">
       <h3>สรุปชั่วโมง OT <span class="hint">รวม ${otSumAll.toFixed(1)} ชม.</span></h3>
       ${state.employees.length? `
@@ -2460,6 +2482,8 @@ async function exportReportToExcel(){
       ['หัวข้อ','จำนวน'],
       ['เวรที่จัดทั้งหมด', d.shiftsInRange.length],
       ['นัดหมายติดตั้ง', d.apptsInRange.length],
+      ['เลื่อนนัดติดตั้ง', d.rs.total],
+      ['เลื่อนนัดติดตั้ง - แจ้งผลแล้ว', d.rs.sent],
       ['Planwork', d.pwInRange.length],
       ['Planwork Completed', d.pwCompletedCount],
       ['Planwork Cancelled', d.pwCancelledCount],
@@ -2480,6 +2504,7 @@ async function exportReportToExcel(){
     APPROVAL_STATUS.forEach(s=> apptRows.push([s.label, d.apptCounts[s.v]]));
     apptRows.push(['เสร็จสิ้นแล้ว (งาน)', d.apptDoneCount]);
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(apptRows), 'นัดหมายติดตั้ง');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rsReportSheetRows(d.start, d.end)), 'เลื่อนนัดติดตั้ง');
 
     const pwRows = [['Work Type','จำนวน','Completed','Cancelled']];
     Object.entries(d.pwByType).forEach(([k,v])=> pwRows.push([k, v.total, v.completed||0, v.cancelled||0]));
@@ -2531,8 +2556,8 @@ async function exportReportToPptx(){
 
     const statsChart = await renderChartPng({
       type:'bar',
-      data:{ labels:['เวร','นัดหมาย','Planwork','OT (ชม.)','ลา (วัน)'],
-        datasets:[{ label:'ภาพรวม', data:[d.shiftsInRange.length, d.apptsInRange.length, d.pwInRange.length, Number(d.otSumAll.toFixed(1)), d.totalLeaveDays], backgroundColor:['#F2A93B','#159E93','#6E62C9','#F2A93B','#DA5B5B'] }] },
+      data:{ labels:['เวร','นัดหมาย','เลื่อนนัด','Planwork','OT (ชม.)','ลา (วัน)'],
+        datasets:[{ label:'ภาพรวม', data:[d.shiftsInRange.length, d.apptsInRange.length, d.rs.total, d.pwInRange.length, Number(d.otSumAll.toFixed(1)), d.totalLeaveDays], backgroundColor:['#F2A93B','#159E93','#0E8C9A','#6E62C9','#F2A93B','#DA5B5B'] }] },
       options:{ plugins:{ legend:{display:false} } }
     }, 900, 500);
     slides.push({type:'image', title:'ภาพรวมตัวเลขสำคัญ', dataUrl:statsChart, wIn:9, hIn:5});
@@ -2554,6 +2579,17 @@ async function exportReportToPptx(){
       data:{ labels: APPROVAL_STATUS.map(s=>s.label), datasets:[{ data: APPROVAL_STATUS.map(s=>d.apptCounts[s.v]), backgroundColor:['#F2A93B','#159E93','#DA5B5B'] }] },
     }, 700, 500);
     slides.push({type:'image', title:'นัดหมายติดตั้งตามสถานะอนุมัติ', dataUrl:apptChart, wIn:6.5, hIn:4.6});
+
+    if(d.rs.total){
+      const rsChart = await renderChartPng({
+        type:'bar',
+        data:{ labels: d.rs.byReason.map(([k])=> rsCode(k)+' '+rsAfterCode(k)), datasets:[
+          {label:'แจ้งผลแล้ว', data: d.rs.byReason.map(([,v])=>v.sent), backgroundColor:'#0E8C9A'},
+          {label:'รอดำเนินการ', data: d.rs.byReason.map(([,v])=>v.total-v.sent), backgroundColor:'#F2A93B'} ]},
+        options:{ indexAxis:'y', scales:{x:{stacked:true}, y:{stacked:true}} }
+      }, 900, 500);
+      slides.push({type:'image', title:`เลื่อนนัดติดตั้งแยกตามเหตุผล (รวม ${d.rs.total} รายการ · แจ้งผลแล้ว ${d.rs.sent})`, dataUrl:rsChart, wIn:9, hIn:5});
+    }
 
     if(Object.keys(d.pwByType).length){
       const pwChart = await renderChartPng({
@@ -5965,10 +6001,838 @@ function openLinkDialog(existing){
 }
 
 /* ---------------- event binding ---------------- */
+
+/* ================= เลื่อนนัดติดตั้ง (Change Due Date) =================
+   รวมมาจากเว็บ "ระบบเลื่อนนัดติดตั้ง" เดิม (login.html / reschedule_form.html / admin.html ที่ใช้ Google Sheets)
+   ตอนนี้เก็บข้อมูลใน Supabase ตาราง app_data key = 'reschedules' เหมือนเมนูอื่น ๆ และใช้บัญชีผู้ใช้ชุดเดียวกับเว็บนี้
+   สิทธิ์:  admin = ทำได้ทุกอย่าง (แก้ไข/ลบ/ส่งอีเมลแจ้งผล/นำเข้าข้อมูลเดิม) — สถิติรวมอยู่ในเมนู "รายงาน" หลัก
+           staff = กรอกฟอร์ม + ดูรายการ + Export Excel
+   record: {id, createdAt(ISO), submittedBy, submittedByName, circuit, customer, dueDate, newDueDate (YYYY-MM-DD),
+            staff, senderPhone, senderEmail, rdReason, remark, aeName, aePhone,
+            emailStatus:'pending'|'sent', emailSentAt, emailSentBy, updatedAt, updatedBy} */
+const RS_KEY = 'reschedules';
+const RS_MAIL_CC = ['nsa-team@truecorp.co.th', 'bo-ip-pro@ericsson.com', 'prapapan.milintasoot@ericsson.com'];
+const RS_PAGE_SIZES = [10, 25, 50, 100];
+const RS_STAFF = [
+  '57058_Puwadon Saekow', '33083_Amnart Buathong', '8712_Wirut Krugsamrong', '9901_Wasin Engchuan',
+  '9902_Krailerk Tubyai', '9905_Narit Kruearunrat', '9906_Wasin Ngoenchang', '9912_Sattawat Prachakun', '2569_AE and PM',
+];
+const RS_REASONS = [
+  {group:'QB / BB', items:[
+    '6501_[QB] ผู้เช่าขอเลื่อนนัด นัดหมายใหม่ได้',
+    '3801_[BB] เบิกอุปกรณ์ไม่ทัน/ล่าช้า',
+  ]},
+  {group:'QC — ความพร้อมสถานที่', items:[
+    '6601_[QC] ผู้เช่าขอเลื่อนนัด นัดหมายใหม่ไม่ได้',
+    '6602_[QC] สายภายในอาคาร หรือคอนโดไม่พร้อม',
+    '6603_[QC] นิติบุคคลหรือบ้านเช่าไม่อนุญาตให้ติดตั้ง',
+    '6606_[QC] สำนักงานลูกค้าไม่เรียบร้อย',
+    '6607_[QC] สำนักงานลูกค้าเรียบร้อยแต่ลูกค้ายังไม่สะดวก',
+  ]},
+  {group:'QE / XC / XF / XO', items:[
+    '6801_[QE] เอกสารประกอบการติดตั้งไม่ครบ',
+    '8802_[XC] ลูกค้าไม่ยินยอมให้เก็บอุปกรณ์',
+    '8804_[XC] ลูกค้าให้มาเก็บวันหลัง',
+    '8807_[XC] ลูกค้าแจ้งเก็บอุปกรณ์ไว้ที่อื่น',
+    '9101_[XF] Optic Fiber ยังไม่เสร็จ',
+    '9906_[XO] ต้องการ Modem เฉพาะรุ่น',
+  ]},
+];
+const RS_FIELDS = ['circuit','customer','dueDate','newDueDate','staff','senderPhone','senderEmail','rdReason','remark','aeName','aePhone'];
+const RS_REQUIRED = {circuit:'Circuit', customer:'Customer Name', dueDate:'Due Date (วันนัดเดิม)', newDueDate:'Change Due Date (วันนัดใหม่)',
+  staff:'Staff Code_Name', senderPhone:'เบอร์ผู้ส่ง', senderEmail:'Email ผู้ส่ง', rdReason:'RD_Reason_Desc', aeName:'ชื่อ PM/AE', aePhone:'เบอร์ PM/AE'};
+
+const rsEsc = v => lkEsc(v);
+function rsIsAdmin(){ return !!(session.user && session.user.role==='admin'); }
+function rsCode(v){ const s=String(v||''); const i=s.indexOf('_'); return i>0? s.slice(0,i) : s; }
+function rsAfterCode(v){ const s=String(v||''); const i=s.indexOf('_'); return i>0? s.slice(i+1) : s; }
+function rsStaffLabel(v){ return v? `${rsCode(v)} — ${rsAfterCode(v)}` : '-'; }
+function rsLocalDate(iso){ if(!iso) return ''; const d=new Date(iso); return isNaN(d)? '' : fmtDate(d); }
+function rsFmtDT(iso){
+  if(!iso) return '-'; const d=new Date(iso); if(isNaN(d)) return '-';
+  const p=n=>String(n).padStart(2,'0');
+  return `${p(d.getDate())}/${p(d.getMonth()+1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function rsIsSent(r){ return r.emailStatus==='sent'; }
+function rsBlankDraft(){
+  const keep = state.rsDraft || {};
+  return {circuit:'', customer:'', dueDate:'', newDueDate:'', rdReason:'', remark:'', aeName:'', aePhone:'',
+    // ข้อมูลผู้ส่งจำไว้ให้ครั้งถัดไป ไม่ต้องกรอกซ้ำ
+    staff: keep.staff||'', senderPhone: keep.senderPhone||'', senderEmail: keep.senderEmail || (session.user && session.user.email) || ''};
+}
+function rsDraft(){ if(!state.rsDraft) state.rsDraft = rsBlankDraft(); return state.rsDraft; }
+function rsSteps(d){
+  return [
+    !!(d.circuit && d.customer && d.dueDate && d.newDueDate),
+    !!(d.staff && d.senderPhone && d.senderEmail),
+    !!d.rdReason,
+    !!(d.aeName && d.aePhone),
+  ];
+}
+
+/* ---------- เลือก tab ที่เห็นได้ตามสิทธิ์ ---------- */
+function rsTabs(){
+  const t = [{v:'form',label:'📝 กรอกฟอร์มเลื่อนนัด'},{v:'list',label:'📋 รายการเลื่อนนัด'}];
+  return t;
+}
+function viewReschedule(){
+  const tabs = rsTabs();
+  if(!state.rsTab || !tabs.some(t=>t.v===state.rsTab)) state.rsTab = rsIsAdmin()? 'list' : 'form';
+  const all = state.reschedules || [];
+  const pending = all.filter(r=>!rsIsSent(r)).length;
+  const body = state.rsTab==='form' ? rsViewForm() : rsViewList();
+  return `
+    <div class="topbar">
+      <div><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;"><h1>เลื่อนนัดติดตั้ง(BBTec)</h1>${refreshTabBtnHtml('reschedule')}</div>
+        <div class="sub">Change Due Date — คีย์เลื่อนนัดติดตั้ง, ติดตามสถานะ และส่งอีเมลแจ้งผล (รวมมาจากเว็บระบบเลื่อนนัดเดิม)</div></div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        ${rsIsAdmin()? `<button class="btn btn-ghost" id="rsImportBtn">⬆ นำเข้าข้อมูลจากระบบเดิม</button>`:''}
+      </div>
+    </div>
+    <div class="pill-tabs">
+      ${tabs.map(t=>`<div class="pill-tab ${state.rsTab===t.v?'active':''}" data-rstab="${t.v}">${t.label}${t.v==='list'&&pending&&rsIsAdmin()?` <span class="badge pending" style="margin-left:4px;">${pending}</span>`:''}</div>`).join('')}
+    </div>
+    <div id="rsStatus">${state.rsFlash||''}</div>
+    ${body}
+  `;
+}
+
+/* ---------- ฟอร์ม ---------- */
+function rsViewForm(){
+  const d = rsDraft();
+  const steps = rsSteps(d);
+  const stepNames = ['Circuit','Staff','เหตุผล','PM/AE'];
+  const inp = (f, attrs='') => `<input data-rsf="${f}" value="${rsEsc(d[f])}" ${attrs}>`;
+  const mine = (state.reschedules||[]).filter(r=> session.user && r.submittedBy===session.user.username)
+    .sort((a,b)=>(b.createdAt||'').localeCompare(a.createdAt||'')).slice(0,5);
+  return `
+    <div class="card" style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; padding:10px 14px;" id="rsProg">
+      ${stepNames.map((n,i)=>`<span class="badge ${steps[i]?'done':'off'}" data-rsstep="${i}">${steps[i]?'✓':i+1} ${n}</span>${i<3?'<span style="color:var(--slate-400)">›</span>':''}`).join('')}
+      <span style="margin-left:auto; font-size:12px; color:var(--slate-400);"><span style="color:var(--red)">*</span> = ต้องกรอก</span>
+    </div>
+
+    <div class="card">
+      <h3>① ข้อมูล Circuit</h3>
+      <div class="field-row">
+        <div class="field"><label>Circuit ที่ต้องการเลื่อน <span style="color:var(--red)">*</span></label>${inp('circuit','placeholder="เช่น V01091B"')}</div>
+        <div class="field"><label>Customer Name <span style="color:var(--red)">*</span></label>${inp('customer','placeholder="ชื่อลูกค้า"')}</div>
+      </div>
+      <div class="field-row">
+        <div class="field"><label>Due Date — วันนัดเดิม <span style="color:var(--red)">*</span></label>${inp('dueDate','type="date"')}</div>
+        <div class="field"><label>Change Due Date — วันนัดใหม่ <span style="color:var(--red)">*</span></label>${inp('newDueDate','type="date"')}</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>② ผู้ดำเนินการ</h3>
+      <div class="field"><label>Staff Code_Name <span style="color:var(--red)">*</span></label>
+        <select data-rsf="staff">
+          <option value="">— เลือก Staff —</option>
+          ${(d.staff && !RS_STAFF.includes(d.staff)? [d.staff, ...RS_STAFF] : RS_STAFF).map(s=>`<option value="${rsEsc(s)}" ${d.staff===s?'selected':''}>${rsEsc(rsStaffLabel(s))}</option>`).join('')}
+        </select>
+      </div>
+      <div class="field-row">
+        <div class="field"><label>เบอร์ติดต่อผู้ส่งเลื่อนนัด <span style="color:var(--red)">*</span></label>${inp('senderPhone','type="tel" placeholder="0XX-XXX-XXXX"')}</div>
+        <div class="field"><label>Email ผู้ส่งเลื่อนนัด <span style="color:var(--red)">*</span></label>${inp('senderEmail','type="email" placeholder="name@example.com"')}
+          <div style="font-size:11.5px; color:var(--slate-400); margin-top:4px;">✉ Admin จะส่งอีเมลแจ้งผลการเลื่อนนัดกลับมาที่อีเมลนี้</div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>③ เหตุผลการเลื่อนนัด</h3>
+      <div class="field"><label>RD_Reason_Desc <span style="color:var(--red)">*</span></label>
+        <select data-rsf="rdReason">
+          <option value="">— เลือกเหตุผล —</option>
+          ${d.rdReason && !RS_REASONS.some(g=>g.items.includes(d.rdReason))? `<option value="${rsEsc(d.rdReason)}" selected>${rsEsc(d.rdReason)}</option>`:''}
+          ${RS_REASONS.map(g=>`<optgroup label="${rsEsc(g.group)}">${g.items.map(o=>`<option value="${rsEsc(o)}" ${d.rdReason===o?'selected':''}>${rsEsc(rsCode(o)+' '+rsAfterCode(o))}</option>`).join('')}</optgroup>`).join('')}
+        </select>
+      </div>
+      <div class="field"><label>Remark — รายละเอียดเพิ่มเติม</label><textarea data-rsf="remark" rows="3" placeholder="อธิบายรายละเอียดเพิ่มเติม...">${rsEsc(d.remark)}</textarea></div>
+    </div>
+
+    <div class="card">
+      <h3>④ ผู้รับทราบ (PM / AE)</h3>
+      <div class="field-row">
+        <div class="field"><label>ชื่อ PM / AE ที่รับทราบ <span style="color:var(--red)">*</span></label>${inp('aeName','placeholder="ชื่อ PM หรือ AE"')}</div>
+        <div class="field"><label>เบอร์ PM / AE ที่รับทราบ <span style="color:var(--red)">*</span></label>${inp('aePhone','type="tel" placeholder="0XX-XXX-XXXX"')}</div>
+      </div>
+    </div>
+
+    <div class="card" style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+      <div style="font-size:12.5px; color:var(--slate-400);">ผู้บันทึก: <b style="color:var(--navy-900)">${rsEsc(session.user? session.user.name : '')}</b> · ระบบจะบันทึกเวลาให้อัตโนมัติ</div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button class="btn btn-ghost" id="rsClearForm" type="button">ล้างข้อมูล</button>
+        <button class="btn btn-amber" id="rsSubmit" type="button">ตรวจสอบและบันทึก</button>
+      </div>
+    </div>
+
+    ${mine.length? `
+    <div class="card">
+      <h3>รายการล่าสุดที่คุณบันทึก</h3>
+      <table><thead><tr><th>บันทึกเมื่อ</th><th>Circuit</th><th>Customer</th><th>วันนัดเดิม → ใหม่</th><th>สถานะ</th></tr></thead><tbody>
+      ${mine.map(r=>`<tr data-rsview="${r.id}" style="cursor:pointer;"><td class="mono">${rsFmtDT(r.createdAt)}</td><td style="font-weight:600;">${rsEsc(r.circuit)}</td><td>${rsEsc(r.customer)}</td>
+        <td class="mono">${dmy(r.dueDate)} → <b>${dmy(r.newDueDate)}</b></td><td>${rsStatusBadge(r)}</td></tr>`).join('')}
+      </tbody></table>
+    </div>`:''}
+  `;
+}
+function rsStatusBadge(r){
+  return rsIsSent(r) ? `<span class="badge done">ดำเนินการแล้ว</span>` : `<span class="badge pending">รอดำเนินการ</span>`;
+}
+function rsUpdateProgress(){
+  const steps = rsSteps(rsDraft());
+  const names = ['Circuit','Staff','เหตุผล','PM/AE'];
+  document.querySelectorAll('[data-rsstep]').forEach(el=>{
+    const i = Number(el.dataset.rsstep);
+    el.className = 'badge ' + (steps[i]?'done':'off');
+    el.textContent = `${steps[i]?'✓':i+1} ${names[i]}`;
+  });
+}
+function rsValidate(d){
+  const missing = Object.entries(RS_REQUIRED).filter(([k])=>!String(d[k]||'').trim()).map(([,l])=>l);
+  if(missing.length) return 'กรุณากรอก: ' + missing.join(', ');
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(d.senderEmail.trim())) return 'รูปแบบ Email ผู้ส่งไม่ถูกต้อง';
+  const digits = v => String(v||'').replace(/\D/g,'');
+  if(digits(d.senderPhone).length<9) return 'เบอร์ผู้ส่งดูไม่ครบ (ต้องมีตัวเลขอย่างน้อย 9 หลัก)';
+  if(digits(d.aePhone).length<9) return 'เบอร์ PM/AE ดูไม่ครบ (ต้องมีตัวเลขอย่างน้อย 9 หลัก)';
+  return '';
+}
+function rsSummaryRows(r){
+  return [
+    ['Circuit', r.circuit], ['Customer Name', r.customer],
+    ['Due Date (วันนัดเดิม)', dmy(r.dueDate)], ['Change Due Date (วันนัดใหม่)', dmy(r.newDueDate)],
+    ['Staff', rsStaffLabel(r.staff)], ['เบอร์ผู้ส่ง', r.senderPhone], ['Email ผู้ส่ง', r.senderEmail],
+    ['RD_Reason_Desc', r.rdReason], ['Remark', r.remark||'-'],
+    ['ชื่อ PM/AE', r.aeName], ['เบอร์ PM/AE', r.aePhone],
+  ];
+}
+function rsSummaryTable(rows){
+  return `<table>${rows.map(([k,v])=>`<tr><td style="color:var(--slate-400); width:42%; white-space:nowrap;">${rsEsc(k)}</td><td style="font-weight:600; white-space:pre-wrap;">${rsEsc(v==null||v===''?'-':v)}</td></tr>`).join('')}</table>`;
+}
+/* ---------- กันคีย์ซ้ำ: ถ้าทุกช่องที่คีย์เหมือนรายการที่มีอยู่แล้ว จะไม่ให้บันทึก ----------
+   เทียบทุกช่องในฟอร์ม (Circuit, ลูกค้า, วันนัดเดิม/ใหม่, Staff, เบอร์/อีเมลผู้ส่ง, เหตุผล, Remark, ชื่อ/เบอร์ PM/AE)
+   โดยไม่สนช่องว่างหัวท้าย/ช่องว่างซ้อน, ตัวพิมพ์เล็ก-ใหญ่ และขีด/ช่องว่างในเบอร์โทร */
+function rsNormVal(f, v){
+  let s = String(v==null?'':v).trim().replace(/\s+/g,' ');
+  if(f==='senderPhone' || f==='aePhone'){ const dg = s.replace(/[\s\-().]/g,''); return rsFixPhone(dg); }
+  return s.toLowerCase();
+}
+function rsSig(r){ return RS_FIELDS.map(f=>rsNormVal(f, r[f])).join('\u0001'); }
+function rsFindExactDup(d, list, excludeId){
+  const sig = rsSig(d);
+  return (list||[]).find(r=> r.id!==excludeId && rsSig(r)===sig) || null;
+}
+function rsDupBlockHtml(dup){
+  return `<div class="banner" style="background:var(--red-dim); color:#8a1f1f; display:block;">
+      ⛔ <b>คีย์ซ้ำ — ไม่สามารถบันทึกได้</b><br>
+      ข้อมูลทุกช่องเหมือนกับรายการที่มีอยู่แล้ว: Circuit <b>${rsEsc(dup.circuit)}</b> บันทึกเมื่อ ${rsFmtDT(dup.createdAt)} โดย ${rsEsc(dup.submittedByName||dup.submittedBy||'-')}
+      (สถานะ: ${rsIsSent(dup)?'ดำเนินการแล้ว':'รอดำเนินการ'})<br>
+      ถ้าต้องการเลื่อนนัดใหม่จริง ให้แก้ข้อมูลที่ต่างออกไป เช่น วันนัดใหม่ หรือเหตุผล/Remark</div>`;
+}
+function rsOpenConfirmDialog(){
+  const d = Object.fromEntries(RS_FIELDS.map(f=>[f, String(rsDraft()[f]||'').trim()]));
+  const err = rsValidate(d);
+  if(err){ alert(err); return; }
+  const warn = d.newDueDate === d.dueDate
+    ? `<div class="banner" style="background:var(--amber-dim); color:#8a5a0c;">⚠ วันนัดใหม่ตรงกับวันนัดเดิม (${dmy(d.dueDate)}) — ตรวจสอบอีกครั้งก่อนบันทึก</div>`
+    : d.newDueDate < d.dueDate ? `<div class="banner">ℹ เป็นการเลื่อนนัดให้<b>เร็วขึ้น</b> จาก ${dmy(d.dueDate)} เป็น ${dmy(d.newDueDate)}</div>` : '';
+  const exact = rsFindExactDup(d, state.reschedules);
+  const dup = !exact && (state.reschedules||[]).find(r=> (r.circuit||'').trim().toLowerCase()===d.circuit.toLowerCase() && r.newDueDate===d.newDueDate);
+  const dupWarn = dup ? `<div class="banner" style="background:var(--amber-dim); color:#8a5a0c;">⚠ Circuit นี้มีรายการเลื่อนไปวันที่ ${dmy(d.newDueDate)} อยู่แล้ว (บันทึกเมื่อ ${rsFmtDT(dup.createdAt)}) แต่ข้อมูลบางช่องต่างกัน จึงบันทึกได้</div>` : '';
+  const dlg = document.getElementById('dlg');
+  dlg.innerHTML = `
+    <div class="dialog-head"><h3>ตรวจสอบข้อมูลก่อนบันทึก</h3><button class="icon-btn" id="dlgClose">✕</button></div>
+    <div class="dialog-body"><div id="rsDupMsg">${exact? rsDupBlockHtml(exact) : ''}</div>${exact?'':warn+dupWarn}${rsSummaryTable(rsSummaryRows(d))}</div>
+    <div class="dialog-foot">
+      <button class="btn btn-ghost" id="dlgCancel">กลับไปแก้ไข</button>
+      ${exact? '' : `<button class="btn btn-amber" id="rsConfirmSave">ยืนยันและบันทึก</button>`}
+    </div>`;
+  dlg.showModal();
+  dlg.querySelector('#dlgClose').onclick = ()=>dlg.close();
+  dlg.querySelector('#dlgCancel').onclick = ()=>dlg.close();
+  if(exact) return;
+  dlg.querySelector('#rsConfirmSave').onclick = async (ev)=>{
+    const btn = ev.currentTarget; btn.disabled = true; btn.textContent = 'กำลังตรวจสอบ...';
+    // ตรวจซ้ำกับข้อมูลล่าสุดบนเซิร์ฟเวอร์อีกรอบ เผื่อมีคนอื่นเพิ่งบันทึกรายการเดียวกันไป
+    try{
+      const latest = await loadList(RS_KEY);
+      state.reschedules = latest;
+      const dupNow = rsFindExactDup(d, latest);
+      if(dupNow){ dlg.querySelector('#rsDupMsg').innerHTML = rsDupBlockHtml(dupNow); btn.remove(); return; }
+    }catch(e){ /* ถ้าโหลดไม่ได้ ให้ไปลองบันทึกตามปกติ */ }
+    btn.textContent = 'กำลังบันทึก...';
+    const rec = {
+      id: uid(), createdAt: new Date().toISOString(),
+      submittedBy: session.user.username, submittedByName: session.user.name,
+      ...d, emailStatus:'pending',
+    };
+    try{
+      await saveItem(RS_KEY, rec);
+      dlg.close();
+      state.rsDraft = rsBlankDraft();
+      state.rsFlash = `<div class="banner" style="background:var(--green-dim); color:#265c39;">✅ บันทึกเลื่อนนัด Circuit <b>${rsEsc(rec.circuit)}</b> → ${dmy(rec.newDueDate)} เรียบร้อยแล้ว</div>`;
+      renderContent(); window.scrollTo(0,0);
+    }catch(e){
+      btn.disabled = false; btn.textContent = 'ยืนยันและบันทึก';
+      alert('บันทึกไม่สำเร็จ: ' + (e.message||e));
+    }
+  };
+}
+
+/* ---------- รายการ ---------- */
+function rsFilteredList(){
+  let list = (state.reschedules||[]).slice().sort((a,b)=>(b.createdAt||'').localeCompare(a.createdAt||''));
+  const q = (state.rsSearch||'').trim().toLowerCase();
+  if(q) list = list.filter(r=>[r.circuit,r.customer,r.staff,r.rdReason,r.aeName,r.senderEmail,r.submittedBy,r.submittedByName,r.remark]
+    .some(v=>String(v||'').toLowerCase().includes(q)));
+  if(state.rsStaffFilter) list = list.filter(r=>r.staff===state.rsStaffFilter);
+  if(state.rsStatusFilter==='sent') list = list.filter(rsIsSent);
+  else if(state.rsStatusFilter==='pending') list = list.filter(r=>!rsIsSent(r));
+  if(state.rsDateFrom) list = list.filter(r=>rsLocalDate(r.createdAt) >= state.rsDateFrom);
+  if(state.rsDateTo) list = list.filter(r=>rsLocalDate(r.createdAt) <= state.rsDateTo);
+  return list;
+}
+function rsMailtoHref(r){
+  const subject = `[ดำเนินการเลื่อนนัดเรียบร้อยแล้ว] Circuit: ${r.circuit||'-'} | Customer: ${r.customer||'-'}`;
+  const line = '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━';
+  const body = [
+    'เรียน ทีมงานที่เกี่ยวข้อง','','ดำเนินการเลื่อนนัดเรียบร้อยแล้ว รายละเอียดดังนี้','',
+    line,' ข้อมูล Circuit',line,
+    `  Circuit         : ${r.circuit||'-'}`,
+    `  Customer Name   : ${r.customer||'-'}`,
+    `  Due Date (เดิม) : ${dmy(r.dueDate)}`,
+    `  Change Due Date : ${dmy(r.newDueDate)}`,'',
+    line,' ผู้ดำเนินการ',line,
+    `  Staff           : ${r.staff||'-'}`,
+    `  เบอร์ติดต่อ     : ${r.senderPhone||'-'}`,
+    `  Email ผู้ส่ง    : ${r.senderEmail||'-'}`,'',
+    line,' เหตุผลการเลื่อน',line,
+    `  RD_Reason_Desc  : ${r.rdReason||'-'}`,
+    `  Remark          : ${r.remark||'-'}`,'',
+    line,' ผู้รับทราบ (PM/AE)',line,
+    `  ชื่อ PM/AE      : ${r.aeName||'-'}`,
+    `  เบอร์ PM/AE     : ${r.aePhone||'-'}`,'',
+    line,`บันทึกเมื่อ : ${rsFmtDT(r.createdAt)}`,line,'',
+    'ขอบคุณครับ/ค่ะ','Job Management — เลื่อนนัดติดตั้ง',
+  ].join('\n');
+  return `mailto:${encodeURIComponent(r.senderEmail||'')}?cc=${RS_MAIL_CC.map(encodeURIComponent).join(';')}&subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+}
+function rsViewList(){
+  const isAdmin = rsIsAdmin();
+  const all = state.reschedules||[];
+  const today = fmtDate(new Date());
+  const list = rsFilteredList();
+  const pageSize = state.rsPageSize||10;
+  const totalPages = Math.max(1, Math.ceil(list.length/pageSize));
+  state.rsPage = Math.min(Math.max(1, state.rsPage||1), totalPages);
+  const start = (state.rsPage-1)*pageSize, end = Math.min(list.length, start+pageSize);
+  const page = list.slice(start, end);
+  const staffOpts = [...new Set(all.map(r=>r.staff).filter(Boolean).concat(RS_STAFF))];
+  const anyFilter = state.rsSearch||state.rsStaffFilter||state.rsStatusFilter!=='all'||state.rsDateFrom||state.rsDateTo;
+  return `
+    <div class="grid-stats">
+      <div class="stat-card amber"><div class="n">${all.length}</div><div class="l">ทั้งหมด</div></div>
+      <div class="stat-card violet"><div class="n">${all.filter(r=>rsLocalDate(r.createdAt)===today).length}</div><div class="l">บันทึกวันนี้</div></div>
+      <div class="stat-card red"><div class="n">${all.filter(r=>!rsIsSent(r)).length}</div><div class="l">รอดำเนินการ</div></div>
+      <div class="stat-card teal"><div class="n">${all.filter(rsIsSent).length}</div><div class="l">ดำเนินการแล้ว (ส่งอีเมลแล้ว)</div></div>
+    </div>
+    ${isAdmin? '' : `<div class="banner">👁 คุณดูรายการและ Export ได้ — การแก้ไข ลบ และส่งอีเมลแจ้งผลทำได้เฉพาะผู้ดูแลระบบ</div>`}
+    <div class="filters">
+      <div class="field" style="min-width:240px;"><label>ค้นหา</label><input id="rsSearch" value="${rsEsc(state.rsSearch||'')}" placeholder="Circuit, ลูกค้า, Staff, PM/AE, ผู้บันทึก ..."></div>
+      <div class="field" style="min-width:180px;"><label>Staff</label>
+        <select id="rsStaffFilter"><option value="">ทั้งหมด</option>${staffOpts.map(s=>`<option value="${rsEsc(s)}" ${state.rsStaffFilter===s?'selected':''}>${rsEsc(rsStaffLabel(s))}</option>`).join('')}</select></div>
+      <div class="field" style="min-width:150px;"><label>สถานะ</label>
+        <select id="rsStatusFilter">
+          <option value="all" ${state.rsStatusFilter==='all'?'selected':''}>ทั้งหมด</option>
+          <option value="pending" ${state.rsStatusFilter==='pending'?'selected':''}>รอดำเนินการ</option>
+          <option value="sent" ${state.rsStatusFilter==='sent'?'selected':''}>ดำเนินการแล้ว</option>
+        </select></div>
+      <div class="field" style="min-width:150px;"><label>บันทึกตั้งแต่</label><input type="date" id="rsDateFrom" value="${state.rsDateFrom||''}"></div>
+      <div class="field" style="min-width:150px;"><label>ถึง</label><input type="date" id="rsDateTo" value="${state.rsDateTo||''}"></div>
+      <div class="field" style="flex:0 0 auto;"><button class="btn btn-ghost" id="rsClearFilter" type="button">ล้างตัวกรอง</button></div>
+      <div class="field" style="flex:0 0 auto;"><button class="btn btn-ghost" id="rsExportList" type="button">⬇ Export Excel (${list.length})</button></div>
+      ${isAdmin? `<div class="field" style="flex:0 0 auto;"><button class="btn btn-danger" id="rsClearAll" type="button">🗑 ล้างทั้งหมด</button></div>`:''}
+    </div>
+    <div class="card" style="overflow-x:auto;">
+      ${page.length? `
+      <table style="min-width:1320px;">
+        <thead><tr>
+          <th>#</th><th>บันทึกเมื่อ</th><th>Circuit</th><th>Customer</th><th>Due เดิม</th><th>Due ใหม่</th>
+          <th>Staff</th><th>เหตุผล</th><th>PM/AE</th><th>ผู้บันทึก</th><th>สถานะ</th><th></th>
+        </tr></thead>
+        <tbody>
+        ${page.map((r,i)=>`
+          <tr>
+            <td class="mono" style="color:var(--slate-400)">${start+i+1}</td>
+            <td class="mono" style="white-space:nowrap;">${rsFmtDT(r.createdAt)}</td>
+            <td style="font-weight:700;"><a data-rsview="${r.id}" style="cursor:pointer; text-decoration:underline; text-decoration-style:dotted;">${rsEsc(r.circuit||'-')}</a></td>
+            <td>${rsEsc(r.customer||'-')}</td>
+            <td class="mono">${dmy(r.dueDate)}</td>
+            <td class="mono" style="font-weight:700; color:#0d5f57;">${dmy(r.newDueDate)}</td>
+            <td title="${rsEsc(r.staff)}">${rsEsc(rsAfterCode(r.staff)||'-')}</td>
+            <td title="${rsEsc(r.rdReason)}" style="max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"><span class="mono">${rsEsc(rsCode(r.rdReason))}</span> ${rsEsc(rsAfterCode(r.rdReason))}</td>
+            <td>${rsEsc(r.aeName||'-')}</td>
+            <td>${rsEsc(r.submittedByName||r.submittedBy||'-')}</td>
+            <td style="white-space:nowrap;">${isAdmin? `<select class="badge-select ${rsIsSent(r)?'ref-completed':'ref-pending'}" data-rsstatus="${r.id}" style="width:auto; min-width:118px;">
+                  <option value="pending" ${!rsIsSent(r)?'selected':''}>รอดำเนินการ</option><option value="sent" ${rsIsSent(r)?'selected':''}>ดำเนินการแล้ว</option></select>` : rsStatusBadge(r)}</td>
+            <td style="white-space:nowrap;">
+              ${isAdmin? `<a class="btn btn-amber btn-sm" href="${rsMailtoHref(r)}" data-rsmail="${r.id}" style="text-decoration:none;" title="เปิดโปรแกรมอีเมลพร้อมข้อความแจ้งผล และตั้งสถานะเป็น ดำเนินการแล้ว">✉ ${rsIsSent(r)?'ส่งซ้ำ':'แจ้งผล'}</a>
+                <button class="btn btn-ghost btn-sm" data-rsedit="${r.id}">แก้ไข</button>
+                <button class="btn btn-danger btn-sm" data-rsdel="${r.id}">ลบ</button>` : `<button class="btn btn-ghost btn-sm" data-rsview="${r.id}">ดู</button>`}
+            </td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+      <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-top:14px; padding-top:14px; border-top:1px solid var(--line);">
+        <div style="display:flex; align-items:center; gap:10px; font-size:12.5px; color:var(--slate-400); flex-wrap:wrap;">
+          แสดง ${start+1}–${end} จาก ${list.length} รายการ ·
+          <span>แสดงหน้าละ <select id="rsPageSize" style="width:auto; padding:4px 8px;">${RS_PAGE_SIZES.map(s=>`<option value="${s}" ${pageSize===s?'selected':''}>${s}</option>`).join('')}</select></span>
+        </div>
+        <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap;">
+          <button class="btn btn-ghost btn-sm" data-rspage="${state.rsPage-1}" ${state.rsPage<=1?'disabled':''}>ก่อนหน้า</button>
+          ${pwBuildPager(state.rsPage, totalPages).map(it=> it.ellipsis? `<span style="padding:0 6px; color:var(--slate-400);">...</span>`
+            : `<button class="btn ${it.page===state.rsPage?'btn-amber':'btn-ghost'} btn-sm" data-rspage="${it.page}">${it.page}</button>`).join('')}
+          <button class="btn btn-ghost btn-sm" data-rspage="${state.rsPage+1}" ${state.rsPage>=totalPages?'disabled':''}>ถัดไป</button>
+        </div>
+      </div>` : `<div class="empty">${all.length? 'ไม่พบรายการที่ตรงกับตัวกรอง' : 'ยังไม่มีรายการเลื่อนนัด'}${!all.length&&isAdmin? ' — ถ้ามีข้อมูลในระบบเดิม กด "⬆ นำเข้าข้อมูลจากระบบเดิม" ด้านบน':''}</div>`}
+    </div>
+  `;
+}
+function rsOpenDetailDialog(id){
+  const r = (state.reschedules||[]).find(x=>x.id===id); if(!r) return;
+  const isAdmin = rsIsAdmin();
+  const dlg = document.getElementById('dlg');
+  const meta = [['บันทึกเมื่อ', rsFmtDT(r.createdAt)], ['ผู้บันทึก', `${r.submittedByName||''} (${r.submittedBy||'-'})`],
+    ['สถานะ', rsIsSent(r)? `ดำเนินการแล้ว — ส่งอีเมลเมื่อ ${rsFmtDT(r.emailSentAt)}${r.emailSentBy?' โดย '+r.emailSentBy:''}` : 'รอดำเนินการ']];
+  if(r.updatedAt) meta.push(['แก้ไขล่าสุด', `${rsFmtDT(r.updatedAt)} โดย ${r.updatedBy||'-'}`]);
+  dlg.innerHTML = `
+    <div class="dialog-head"><h3>เลื่อนนัด — ${rsEsc(r.circuit)}</h3><button class="icon-btn" id="dlgClose">✕</button></div>
+    <div class="dialog-body">${rsSummaryTable(rsSummaryRows(r).concat(meta))}</div>
+    <div class="dialog-foot">
+      ${isAdmin? `<a class="btn btn-amber" href="${rsMailtoHref(r)}" id="rsDlgMail" style="text-decoration:none;">✉ ส่งอีเมลแจ้งผล</a>
+      <button class="btn btn-ghost" id="rsDlgEdit">แก้ไข</button>`:''}
+      <button class="btn btn-ghost" id="dlgCancel">ปิด</button>
+    </div>`;
+  dlg.showModal();
+  dlg.querySelector('#dlgClose').onclick = ()=>dlg.close();
+  dlg.querySelector('#dlgCancel').onclick = ()=>dlg.close();
+  if(isAdmin){
+    dlg.querySelector('#rsDlgMail').onclick = ()=>{ setTimeout(()=>{ rsMarkSent(r.id); dlg.close(); }, 50); };
+    dlg.querySelector('#rsDlgEdit').onclick = ()=>{ dlg.close(); rsOpenEditDialog(r.id); };
+  }
+}
+async function rsMarkSent(id){
+  const me = session.user ? session.user.username : '';
+  await updateItems(RS_KEY, [id], x=>{ x.emailStatus='sent'; x.emailSentAt=new Date().toISOString(); x.emailSentBy=me; });
+  renderContent();
+}
+function rsOpenEditDialog(id){
+  const r = (state.reschedules||[]).find(x=>x.id===id); if(!r) return;
+  const dlg = document.getElementById('dlg');
+  const v = f => rsEsc(r[f]||'');
+  dlg.innerHTML = `
+    <div class="dialog-head"><h3>แก้ไขรายการเลื่อนนัด</h3><button class="icon-btn" id="dlgClose">✕</button></div>
+    <div class="dialog-body">
+      <div class="field-row">
+        <div class="field"><label>Circuit</label><input id="re_circuit" value="${v('circuit')}"></div>
+        <div class="field"><label>Customer Name</label><input id="re_customer" value="${v('customer')}"></div>
+      </div>
+      <div class="field-row">
+        <div class="field"><label>Due Date (เดิม)</label><input type="date" id="re_dueDate" value="${v('dueDate')}"></div>
+        <div class="field"><label>Change Due Date (ใหม่)</label><input type="date" id="re_newDueDate" value="${v('newDueDate')}"></div>
+      </div>
+      <div class="field"><label>Staff</label><select id="re_staff">${(r.staff&&!RS_STAFF.includes(r.staff)?[r.staff,...RS_STAFF]:RS_STAFF).map(s=>`<option value="${rsEsc(s)}" ${r.staff===s?'selected':''}>${rsEsc(rsStaffLabel(s))}</option>`).join('')}</select></div>
+      <div class="field-row">
+        <div class="field"><label>เบอร์ผู้ส่ง</label><input id="re_senderPhone" value="${v('senderPhone')}"></div>
+        <div class="field"><label>Email ผู้ส่ง</label><input id="re_senderEmail" value="${v('senderEmail')}"></div>
+      </div>
+      <div class="field"><label>RD_Reason_Desc</label><select id="re_rdReason">
+        ${r.rdReason && !RS_REASONS.some(g=>g.items.includes(r.rdReason))? `<option value="${v('rdReason')}" selected>${v('rdReason')}</option>`:''}
+        ${RS_REASONS.map(g=>`<optgroup label="${rsEsc(g.group)}">${g.items.map(o=>`<option value="${rsEsc(o)}" ${r.rdReason===o?'selected':''}>${rsEsc(rsCode(o)+' '+rsAfterCode(o))}</option>`).join('')}</optgroup>`).join('')}
+      </select></div>
+      <div class="field"><label>Remark</label><textarea id="re_remark" rows="2">${v('remark')}</textarea></div>
+      <div class="field-row">
+        <div class="field"><label>ชื่อ PM/AE</label><input id="re_aeName" value="${v('aeName')}"></div>
+        <div class="field"><label>เบอร์ PM/AE</label><input id="re_aePhone" value="${v('aePhone')}"></div>
+      </div>
+    </div>
+    <div class="dialog-foot"><button class="btn btn-ghost" id="dlgCancel">ยกเลิก</button><button class="btn btn-amber" id="rsSaveEdit">บันทึก</button></div>`;
+  dlg.showModal();
+  dlg.querySelector('#dlgClose').onclick = ()=>dlg.close();
+  dlg.querySelector('#dlgCancel').onclick = ()=>dlg.close();
+  dlg.querySelector('#rsSaveEdit').onclick = async ()=>{
+    const data = Object.fromEntries(RS_FIELDS.map(f=>[f, dlg.querySelector('#re_'+f).value.trim()]));
+    if(!data.circuit){ alert('กรุณากรอก Circuit'); return; }
+    const latest = await loadList(RS_KEY);
+    const dupE = rsFindExactDup(data, latest, id);
+    if(dupE){ alert(`คีย์ซ้ำ — ไม่สามารถบันทึกได้\n\nข้อมูลทุกช่องเหมือนกับรายการ Circuit ${dupE.circuit} ที่บันทึกเมื่อ ${rsFmtDT(dupE.createdAt)} โดย ${dupE.submittedByName||dupE.submittedBy||'-'}`); return; }
+    const me = session.user ? session.user.username : '';
+    await updateItems(RS_KEY, [id], x=>{ Object.assign(x, data); x.updatedAt=new Date().toISOString(); x.updatedBy=me; });
+    dlg.close(); renderContent();
+  };
+}
+
+/* ---------- Export Excel ---------- */
+function rsRowsForExcel(list){
+  const head = ['#','วันที่บันทึก','ผู้บันทึก','Circuit','Customer Name','Due Date','Change Due Date','Staff Code_Name','เบอร์ผู้ส่ง','Email ผู้ส่ง','RD_Reason_Desc','Remark','ชื่อ PM/AE','เบอร์ PM/AE','สถานะ','ส่งอีเมลเมื่อ'];
+  return [head].concat(list.map((r,i)=>[i+1, rsFmtDT(r.createdAt), r.submittedByName||r.submittedBy||'', r.circuit||'', r.customer||'',
+    dmy(r.dueDate), dmy(r.newDueDate), r.staff||'', r.senderPhone||'', r.senderEmail||'', r.rdReason||'', r.remark||'',
+    r.aeName||'', r.aePhone||'', rsIsSent(r)?'ดำเนินการแล้ว':'รอดำเนินการ', r.emailSentAt? rsFmtDT(r.emailSentAt):'']));
+}
+function rsExportExcel(list){
+  if(!list.length){ alert('ไม่มีข้อมูลให้ Export'); return; }
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet(rsRowsForExcel(list));
+  ws['!cols'] = [5,17,18,12,28,11,13,26,13,28,44,30,18,13,14,17].map(w=>({wch:w}));
+  XLSX.utils.book_append_sheet(wb, ws, 'รายการเลื่อนนัด');
+  XLSX.writeFile(wb, `Reschedule_${fmtDate(new Date())}.xlsx`);
+}
+
+/* ---------- ส่วนที่ใช้ในเมนู "รายงาน" หลัก (การ์ด dashboard, ตารางรายละเอียด, Excel, PowerPoint) ----------
+   นับตามวันที่บันทึกเลื่อนนัด (createdAt) ที่อยู่ในช่วงของรายงาน */
+function rsCountBy(list, fn){
+  const m = {}; list.forEach(r=>{ const k = fn(r)||'(ไม่ระบุ)'; m[k]=(m[k]||0)+1; });
+  return Object.entries(m).sort((a,b)=>b[1]-a[1]);
+}
+function rsReportData(start, end){
+  const list = (state.reschedules||[]).filter(r=>{ const d = rsLocalDate(r.createdAt); return d>=start && d<=end; });
+  const sent = list.filter(rsIsSent).length;
+  const statBy = fn => {
+    const m = {};
+    list.forEach(r=>{ const k = fn(r)||'(ไม่ระบุ)'; m[k] = m[k]||{total:0, sent:0}; m[k].total++; if(rsIsSent(r)) m[k].sent++; });
+    return Object.entries(m).sort((a,b)=> b[1].total-a[1].total || a[0].localeCompare(b[0],'th'));
+  };
+  return {list, total:list.length, sent, pending:list.length-sent,
+    circuits: new Set(list.map(r=>(r.circuit||'').trim().toUpperCase()).filter(Boolean)).size,
+    byReason: statBy(r=>r.rdReason), byStaff: statBy(r=>r.staff)};
+}
+function rsReportCard(start, end){
+  const R = rsReportData(start, end);
+  const tbl = (head, rows, labelFn) => `<table>
+      <thead><tr><th>${head}</th><th>จำนวน</th><th>แจ้งผลแล้ว</th><th>รอดำเนินการ</th></tr></thead>
+      <tbody>${rows.map(([k,v])=>`<tr><td title="${rsEsc(k)}">${rsEsc(labelFn(k))}</td><td class="mono" style="font-weight:700;">${v.total}</td><td class="mono">${v.sent||''}</td><td class="mono">${(v.total-v.sent)||''}</td></tr>`).join('')}
+        <tr style="font-weight:700; border-top:2px solid var(--line);"><td>รวม</td><td class="mono">${R.total}</td><td class="mono">${R.sent}</td><td class="mono">${R.pending}</td></tr></tbody></table>`;
+  return `<div class="card">
+      <h3>สรุปเลื่อนนัดติดตั้ง <span class="hint">นับตามวันที่บันทึกเลื่อนนัด</span></h3>
+      ${R.total? `
+      <div class="grid-stats" style="margin-bottom:14px;">
+        <div class="stat-card amber"><div class="n">${R.total}</div><div class="l">รายการเลื่อนนัด</div></div>
+        <div class="stat-card teal"><div class="n">${R.sent}</div><div class="l">แจ้งผลแล้ว</div></div>
+        <div class="stat-card red"><div class="n">${R.pending}</div><div class="l">รอดำเนินการ</div></div>
+        <div class="stat-card violet"><div class="n">${R.circuits}</div><div class="l">Circuit ไม่ซ้ำ</div></div>
+      </div>
+      <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:16px;">
+        <div>${tbl('เหตุผล (RD_Reason_Desc)', R.byReason, k=>rsCode(k)+' '+rsAfterCode(k))}</div>
+        <div>${tbl('Staff', R.byStaff, k=>rsStaffLabel(k))}</div>
+      </div>` : `<div class="empty">ไม่มีรายการเลื่อนนัดในช่วงเวลานี้</div>`}
+    </div>`;
+}
+function rsReportSheetRows(start, end){
+  const R = rsReportData(start, end);
+  const out = [['หัวข้อ','จำนวน'], ['รายการเลื่อนนัด', R.total], ['แจ้งผลแล้ว', R.sent], ['รอดำเนินการ', R.pending], ['Circuit ไม่ซ้ำ', R.circuits], [],
+    ['RD_Reason_Desc','จำนวน','แจ้งผลแล้ว','รอดำเนินการ'], ...R.byReason.map(([k,v])=>[k, v.total, v.sent, v.total-v.sent]), [],
+    ['Staff','จำนวน','แจ้งผลแล้ว','รอดำเนินการ'], ...R.byStaff.map(([k,v])=>[k, v.total, v.sent, v.total-v.sent]), [],
+    ['รายการทั้งหมดในช่วงนี้']];
+  rsRowsForExcel(R.list.slice().sort((a,b)=>(a.createdAt||'').localeCompare(b.createdAt||''))).forEach(r=>out.push(r));
+  return out;
+}
+
+/* ---------- นำเข้าข้อมูลจากระบบเดิม (Google Sheets) ----------
+   รองรับ: (1) ไฟล์ CSV จากปุ่ม Export ในหน้า admin.html เดิม
+          (2) ไฟล์ .xlsx ที่ดาวน์โหลดจาก Google Sheet ของระบบเดิม (ไฟล์ > ดาวน์โหลด > Microsoft Excel)
+              — อ่านทุกชีต: ชีตที่มีคอลัมน์ circuit = รายการเลื่อนนัด, ชีตที่มีคอลัมน์ username = บัญชีผู้ใช้ */
+function rsNormH(h){ return String(h==null?'':h).trim().toLowerCase().replace(/[\s_\-.()\/:]/g,''); }
+const RS_REC_HEADERS = {
+  'id':'oldId',
+  'timestamp':'timestamp','วันที่บันทึก':'timestamp','บันทึกเมื่อ':'timestamp','createdat':'timestamp','date':'timestamp',
+  'submittedby':'submittedBy','ผู้บันทึก':'submittedBy',
+  'circuit':'circuit','circuitที่ต้องการเลื่อน':'circuit',
+  'customer':'customer','customername':'customer',
+  'duedate':'dueDate','วันนัดเดิม':'dueDate',
+  'newduedate':'newDueDate','changeduedate':'newDueDate','changeduedateforinstallation':'newDueDate','วันนัดใหม่':'newDueDate',
+  'staff':'staff','staffcodename':'staff',
+  'senderphone':'senderPhone','เบอร์ผู้ส่ง':'senderPhone','เบอร์ติดต่อผู้ส่งเลื่อนนัด':'senderPhone',
+  'senderemail':'senderEmail','emailผู้ส่ง':'senderEmail','emailผู้ส่งเลื่อนนัด':'senderEmail',
+  'rdreason':'rdReason','rdreasondesc':'rdReason',
+  'aename':'aeName','ชื่อpmae':'aeName','ชื่อpmaeที่รับทราบ':'aeName',
+  'aephone':'aePhone','เบอร์pmae':'aePhone','เบอร์pmaeที่รับทราบ':'aePhone',
+  'remark':'remark','remarkเหตุผลการเลื่อน':'remark',
+  'emailstatus':'emailStatus','สถานะemail':'emailStatus','สถานะ':'emailStatus',
+  'emailsentat':'emailSentAt','ส่งอีเมลเมื่อ':'emailSentAt',
+};
+const RS_USER_HEADERS = {
+  'username':'username','ชื่อผู้ใช้':'username','user':'username',
+  'fullname':'name','name':'name','ชื่อนามสกุล':'name','ชื่อ':'name',
+  'email':'email','อีเมล':'email',
+  'role':'role','สิทธิ์':'role',
+  'status':'status','สถานะ':'status','approved':'status',
+  'password':'password','passwordhash':'password','hash':'password','pw':'password','รหัสผ่าน':'password',
+};
+function rsFindHeader(rows, map, mustHave){
+  for(let r=0; r<Math.min(rows.length,6); r++){
+    const cols = {};
+    (rows[r]||[]).forEach((h,i)=>{ const k = map[rsNormH(h)]; if(k && cols[k]==null) cols[k]=i; });
+    if(cols[mustHave]!=null) return {row:r, cols};
+  }
+  return null;
+}
+// วันที่ในชีตเดิมมีหลายแบบ: "dd/mm/yyyy", ISO "2026-05-21T17:00:00.000Z" (Sheets แปลงเป็น UTC), เลข serial ของ Excel, ปี พ.ศ.
+function rsParseDateCell(v){
+  if(v===null||v===undefined||v==='') return '';
+  if(typeof v==='number') return excelSerialToISO(v);
+  if(v instanceof Date) return fmtDate(v);
+  const s = String(v).trim();
+  // Sheets เก็บวันที่ไทยเป็น UTC (เช่น 03/07 → 2026-07-02T17:00:00Z) — บวก 7 ชม. ตายตัว ไม่ขึ้นกับ timezone ของเครื่องที่กดนำเข้า
+  if(/^\d{4}-\d{2}-\d{2}T/.test(s)){ const t=Date.parse(s); return isNaN(t)? s.slice(0,10) : new Date(t+7*3600e3).toISOString().slice(0,10); }
+  const m = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})/);
+  if(m){ let y=Number(m[3]); if(y<100) y+=2000; if(y>2400) y-=543; return `${y}-${m[2].padStart(2,'0')}-${m[1].padStart(2,'0')}`; }
+  return parseFlexibleDate(s);
+}
+function rsParseTimestamp(v){
+  if(v===null||v===undefined||v==='') return '';
+  if(typeof v==='number'){ const ms = Math.round((v-25569)*86400*1000); const d=new Date(ms); // serial = เวลาท้องถิ่นตามที่เห็นในชีต
+    return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes()).toISOString(); }
+  const s = String(v).trim();
+  if(/^\d{4}-\d{2}-\d{2}/.test(s)){ const d=new Date(s); return isNaN(d)? '' : d.toISOString(); }
+  const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})(?:[,\s]+(\d{1,2}):(\d{2}))?/);
+  if(m){ let y=Number(m[3]); if(y<100) y+=2000; if(y>2400) y-=543;
+    return new Date(y, Number(m[2])-1, Number(m[1]), Number(m[4]||0), Number(m[5]||0)).toISOString(); }
+  return '';
+}
+// Google Sheets ตัดเลข 0 หน้าเบอร์โทรทิ้ง (เช่น 0641826075 → 641826075) — เติมกลับเมื่อดูออกชัดว่าเป็นเบอร์ไทย
+function rsFixPhone(v){
+  const s = String(v==null?'':v).trim();
+  if(!/^\d+$/.test(s)) return s;
+  if(s.length===9 && /^[689]/.test(s)) return '0'+s;   // มือถือ 06/08/09
+  if(s.length===8 && /^2/.test(s)) return '0'+s;       // บ้าน/สำนักงาน กทม. 02
+  return s;
+}
+function rsB64ToHex(b64){
+  try{ const bin = atob(b64); return Array.from(bin, c=>c.charCodeAt(0).toString(16).padStart(2,'0')).join(''); }catch(e){ return ''; }
+}
+async function rsReadWorkbook(file){
+  const buf = await file.arrayBuffer();
+  if(/\.csv$/i.test(file.name)){
+    const text = new TextDecoder('utf-8').decode(buf).replace(/^﻿/,'');
+    return XLSX.read(text, {type:'string', raw:true});
+  }
+  return XLSX.read(buf, {type:'array', cellDates:false});
+}
+async function rsParseImport(file){
+  const wb = await rsReadWorkbook(file);
+  const out = {records:[], users:[], sheets:[]};
+  for(const name of wb.SheetNames){
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], {header:1, raw:true, defval:''});
+    const recH = rsFindHeader(rows, RS_REC_HEADERS, 'circuit');
+    const userH = !recH && rsFindHeader(rows, RS_USER_HEADERS, 'username');
+    if(recH){
+      let n=0;
+      for(let i=recH.row+1;i<rows.length;i++){
+        const row = rows[i]; const g = k => recH.cols[k]!=null ? row[recH.cols[k]] : '';
+        const str = k => String(g(k)==null?'':g(k)).trim();
+        if(!str('circuit')) continue;
+        const st = str('emailStatus').toLowerCase();
+        out.records.push({
+          circuit:str('circuit'), customer:str('customer'),
+          dueDate:rsParseDateCell(g('dueDate')), newDueDate:rsParseDateCell(g('newDueDate')),
+          staff:str('staff'), senderPhone:rsFixPhone(str('senderPhone')), senderEmail:str('senderEmail'),
+          rdReason:str('rdReason'), remark:str('remark'), aeName:str('aeName'), aePhone:rsFixPhone(str('aePhone')),
+          createdAt: rsParseTimestamp(g('timestamp')) || (/^\d{12,}$/.test(str('oldId'))? new Date(Number(str('oldId'))).toISOString() : ''),
+          submittedBy: str('submittedBy'),
+          emailStatus: (st==='sent' || st.includes('ดำเนินการแล้ว') || st==='แล้ว') ? 'sent' : 'pending',
+          emailSentAt: rsParseTimestamp(g('emailSentAt')) || '',
+        });
+        n++;
+      }
+      out.sheets.push(`ชีต "${name}": รายการเลื่อนนัด ${n} แถว`);
+    } else if(userH){
+      let n=0;
+      for(let i=userH.row+1;i<rows.length;i++){
+        const row = rows[i]; const g = k => userH.cols[k]!=null ? String(row[userH.cols[k]]==null?'':row[userH.cols[k]]).trim() : '';
+        if(!g('username')) continue;
+        out.users.push({username:g('username').toLowerCase(), name:g('name')||g('username'), email:g('email'), role:g('role').toLowerCase(), status:g('status').toLowerCase(), password:g('password')});
+        n++;
+      }
+      out.sheets.push(`ชีต "${name}": บัญชีผู้ใช้ ${n} บัญชี`);
+    } else {
+      out.sheets.push(`ชีต "${name}": ข้ามไป (ไม่พบคอลัมน์ Circuit หรือ Username)`);
+    }
+  }
+  return out;
+}
+const rsRecKey = r => [(r.circuit||'').trim().toUpperCase(), r.dueDate, r.newDueDate, (r.createdAt||'').slice(0,16)].join('|');
+async function rsDoImport(parsed){
+  const me = session.user ? session.user.username : '';
+  const users = await loadList('users');
+  // บัญชีผู้ใช้ — username ที่มีอยู่แล้วในเว็บนี้จะไม่ถูกแตะ
+  const exist = new Set(users.map(u=>u.username.toLowerCase()));
+  const newUsers = [], tempList = [], skippedUsers = [];
+  for(const u of parsed.users){
+    if(exist.has(u.username)){ skippedUsers.push(u.username+' (มีอยู่แล้ว)'); continue; }
+    if(/reject|ปฏิเสธ|disable|ระงับ/.test(u.status)){ skippedUsers.push(u.username+' (ถูกปฏิเสธในระบบเดิม)'); continue; }
+    exist.add(u.username);
+    const rec = {id:uid(), username:u.username, name:u.name, email:u.email, role: u.role==='admin'?'admin':'staff',
+      approved: !/pending|รอ/.test(u.status), importedFrom:'reschedule-system', importedAt:new Date().toISOString()};
+    const p = u.password;
+    if(/^[0-9a-f]{64}$/i.test(p)) rec.passwordHash = p.toLowerCase();
+    else if(/^[A-Za-z0-9+\/]{43}=$/.test(p) && rsB64ToHex(p).length===64) rec.passwordHash = rsB64ToHex(p);
+    else if(p) rec.passwordHash = await sha256(p);
+    else { const t = genTempPassword(); rec.passwordHash = await sha256(t); rec.mustChangePassword = true; tempList.push([u.username, t]); }
+    newUsers.push(rec);
+  }
+  if(newUsers.length) await saveItems('users', newUsers);
+  const allUsers = users.concat(newUsers);
+  // รายการเลื่อนนัด — ข้ามรายการที่มีอยู่แล้ว (Circuit + วันเดิม + วันใหม่ + เวลาบันทึก ตรงกัน)
+  const latest = await loadList(RS_KEY);
+  const seen = new Set(latest.map(rsRecKey));
+  const nameOf = u => { const x = allUsers.find(y=>y.username.toLowerCase()===String(u||'').toLowerCase()); return x? x.name : u; };
+  const newRecs = [];
+  let dupRec = 0;
+  parsed.records.forEach(r=>{
+    if(seen.has(rsRecKey(r))){ dupRec++; return; }
+    seen.add(rsRecKey(r));
+    newRecs.push({id:uid(), ...r, createdAt: r.createdAt || new Date().toISOString(), submittedByName: nameOf(r.submittedBy), importedAt:new Date().toISOString(), importedBy:me});
+  });
+  if(newRecs.length) await appendItems(RS_KEY, newRecs);
+
+  return {newRecs:newRecs.length, dupRec, newUsers:newUsers.length, skippedUsers, tempList};
+}
+function rsOpenImportDialog(){
+  const dlg = document.getElementById('dlg');
+  dlg.innerHTML = `
+    <div class="dialog-head"><h3>นำเข้าข้อมูลจากระบบเลื่อนนัดเดิม</h3><button class="icon-btn" id="dlgClose">✕</button></div>
+    <div class="dialog-body">
+      <div style="font-size:12.5px; line-height:1.7; color:var(--navy-800);">
+        เลือกไฟล์อย่างใดอย่างหนึ่ง (เลือกได้หลายไฟล์พร้อมกัน):
+        <ol style="margin:6px 0 10px; padding-left:20px;">
+          <li><b>Google Sheet ของระบบเดิม</b> → เมนู ไฟล์ › ดาวน์โหลด › Microsoft Excel (.xlsx) — ได้ทั้งรายการเลื่อนนัดและบัญชีผู้ใช้ในไฟล์เดียว</li>
+          <li><b>ไฟล์ CSV</b> จากปุ่ม Export ในหน้า admin.html เดิม (มีเฉพาะรายการเลื่อนนัด)</li>
+        </ol>
+        รายการที่มีอยู่แล้วจะถูกข้าม จึงนำเข้าซ้ำได้โดยข้อมูลไม่ซ้อน · บัญชีที่ username ซ้ำกับเว็บนี้จะไม่ถูกแก้ไข
+      </div>
+      <input type="file" id="rsImportFile" accept=".xlsx,.xls,.csv" multiple>
+      <div id="rsImportPreview" style="margin-top:12px;"></div>
+    </div>
+    <div class="dialog-foot"><button class="btn btn-ghost" id="dlgCancel">ปิด</button><button class="btn btn-amber" id="rsImportGo" disabled>นำเข้า</button></div>`;
+  dlg.showModal();
+  dlg.querySelector('#dlgClose').onclick = ()=>dlg.close();
+  dlg.querySelector('#dlgCancel').onclick = ()=>dlg.close();
+  let parsed = null;
+  const prev = dlg.querySelector('#rsImportPreview');
+  const go = dlg.querySelector('#rsImportGo');
+  dlg.querySelector('#rsImportFile').onchange = async (ev)=>{
+    const files = Array.from(ev.target.files||[]); if(!files.length) return;
+    prev.innerHTML = `<div class="banner">⏳ กำลังอ่านไฟล์...</div>`; go.disabled = true;
+    try{
+      parsed = {records:[], users:[], sheets:[]};
+      for(const f of files){
+        const p = await rsParseImport(f);
+        parsed.records.push(...p.records); parsed.users.push(...p.users);
+        parsed.sheets.push(...p.sheets.map(s=>`${f.name} — ${s}`));
+      }
+      const noDate = parsed.records.filter(r=>!r.createdAt).length;
+      prev.innerHTML = `
+        <div class="banner" style="display:block;">
+          ${parsed.sheets.map(s=>`<div>• ${rsEsc(s)}</div>`).join('')}
+          <div style="margin-top:6px;"><b>พร้อมนำเข้า: รายการเลื่อนนัด ${parsed.records.length} แถว, บัญชีผู้ใช้ ${parsed.users.length} บัญชี</b></div>
+          ${noDate? `<div>⚠ ${noDate} แถวไม่มีวันที่บันทึก จะใช้เวลาที่นำเข้าแทน</div>`:''}
+        </div>
+        ${parsed.records.length? `<div style="font-size:12px; color:var(--slate-400);">ตัวอย่าง 3 แถวแรก</div>
+        <table style="font-size:12px;"><tr><th>บันทึกเมื่อ</th><th>Circuit</th><th>เดิม → ใหม่</th><th>สถานะ</th></tr>
+          ${parsed.records.slice(0,3).map(r=>`<tr><td class="mono">${rsFmtDT(r.createdAt)}</td><td>${rsEsc(r.circuit)}</td><td class="mono">${dmy(r.dueDate)} → ${dmy(r.newDueDate)}</td><td>${rsStatusBadge(r)}</td></tr>`).join('')}
+        </table>`:''}`;
+      go.disabled = !(parsed.records.length || parsed.users.length);
+    }catch(e){
+      console.error(e);
+      prev.innerHTML = `<div class="banner" style="background:var(--red-dim); color:#8a1f1f;">⚠ อ่านไฟล์ไม่สำเร็จ: ${rsEsc(e.message||e)}</div>`;
+    }
+  };
+  go.onclick = async ()=>{
+    if(!parsed) return;
+    go.disabled = true; go.textContent = 'กำลังนำเข้า...';
+    try{
+      const res = await rsDoImport(parsed);
+      prev.innerHTML = `
+        <div class="banner" style="background:var(--green-dim); color:#265c39; display:block;">
+          ✅ นำเข้ารายการเลื่อนนัดใหม่ ${res.newRecs} รายการ${res.dupRec? ` (ข้ามที่มีอยู่แล้ว ${res.dupRec})`:''}<br>
+          ✅ เพิ่มบัญชีผู้ใช้ ${res.newUsers} บัญชี${res.skippedUsers.length? ` · ข้าม ${res.skippedUsers.length}: ${rsEsc(res.skippedUsers.join(', '))}`:''}
+        </div>
+        ${res.tempList.length? `
+          <div class="banner" style="background:var(--amber-dim); color:#8a5a0c; display:block;">
+            🔑 บัญชีต่อไปนี้ไม่มีรหัสผ่านในไฟล์ จึงตั้ง <b>รหัสชั่วคราว</b> ให้ — แจ้งเจ้าของบัญชี แล้วระบบจะบังคับให้ตั้งรหัสใหม่ตอนเข้าครั้งแรก
+            <table style="margin-top:6px;">${res.tempList.map(([u,t])=>`<tr><td class="mono">${rsEsc(u)}</td><td class="mono"><b>${rsEsc(t)}</b></td></tr>`).join('')}</table>
+            <div style="margin-top:6px;">⚠ รหัสนี้จะแสดงครั้งเดียว กรุณาจดไว้ก่อนปิดหน้าต่าง</div>
+          </div>`:''}
+        ${res.newUsers? `<div style="font-size:12px; color:var(--slate-400);">ถ้าผู้ใช้ที่ย้ายมาเข้าระบบด้วยรหัสเดิมไม่ได้ ให้ใช้ "ลืมรหัสผ่าน" ที่หน้าเข้าสู่ระบบ หรือให้ผู้ดูแลรีเซ็ตรหัสที่เมนูผู้ใช้งาน</div>`:''}`;
+      go.textContent = 'นำเข้าแล้ว';
+      parsed = null;
+      renderNav(); renderContent();
+    }catch(e){
+      console.error(e);
+      go.disabled = false; go.textContent = 'นำเข้า';
+      prev.insertAdjacentHTML('beforeend', `<div class="banner" style="background:var(--red-dim); color:#8a1f1f;">⚠ นำเข้าไม่สำเร็จ: ${rsEsc(e.message||e)}</div>`);
+    }
+  };
+}
+
+/* ---------- events ---------- */
+function bindRescheduleEvents(c){
+  c.querySelectorAll('[data-rstab]').forEach(el=> el.onclick = ()=>{ state.rsTab = el.dataset.rstab; state.rsFlash=''; renderContent(); });
+  const imp = c.querySelector('#rsImportBtn'); if(imp) imp.onclick = ()=> rsOpenImportDialog();
+
+  // form — เก็บค่าที่พิมพ์ไว้ใน state.rsDraft ทันที เพื่อไม่ให้หายเมื่อหน้าจอถูกวาดใหม่จาก realtime
+  c.querySelectorAll('[data-rsf]').forEach(el=>{
+    const upd = ()=>{ rsDraft()[el.dataset.rsf] = el.value; rsUpdateProgress(); };
+    el.addEventListener('input', upd); el.addEventListener('change', upd);
+  });
+  const sub = c.querySelector('#rsSubmit'); if(sub) sub.onclick = ()=>{ state.rsFlash=''; const s=document.getElementById('rsStatus'); if(s) s.innerHTML=''; rsOpenConfirmDialog(); };
+  const clr = c.querySelector('#rsClearForm'); if(clr) clr.onclick = ()=>{
+    if(!confirm('ล้างข้อมูลในฟอร์มทั้งหมดใช่หรือไม่?')) return;
+    state.rsDraft = {circuit:'',customer:'',dueDate:'',newDueDate:'',staff:'',senderPhone:'',senderEmail:(session.user&&session.user.email)||'',rdReason:'',remark:'',aeName:'',aePhone:''};
+    state.rsFlash=''; renderContent();
+  };
+
+  // list
+  const rerenderKeepFocus = (id)=>{ const el=document.getElementById(id); const pos=el&&el.selectionStart; renderContent(); const n=document.getElementById(id); if(n){ n.focus(); if(pos!=null&&n.setSelectionRange) n.setSelectionRange(pos,pos); } };
+  const s = c.querySelector('#rsSearch'); if(s) s.oninput = ()=>{ state.rsSearch = s.value; state.rsPage=1; rerenderKeepFocus('rsSearch'); };
+  const sf = c.querySelector('#rsStaffFilter'); if(sf) sf.onchange = ()=>{ state.rsStaffFilter = sf.value; state.rsPage=1; renderContent(); };
+  const stf = c.querySelector('#rsStatusFilter'); if(stf) stf.onchange = ()=>{ state.rsStatusFilter = stf.value; state.rsPage=1; renderContent(); };
+  const df = c.querySelector('#rsDateFrom'); if(df) df.onchange = ()=>{ state.rsDateFrom = df.value; state.rsPage=1; renderContent(); };
+  const dt = c.querySelector('#rsDateTo'); if(dt) dt.onchange = ()=>{ state.rsDateTo = dt.value; state.rsPage=1; renderContent(); };
+  const cf = c.querySelector('#rsClearFilter'); if(cf) cf.onclick = ()=>{ Object.assign(state,{rsSearch:'',rsStaffFilter:'',rsStatusFilter:'all',rsDateFrom:'',rsDateTo:'',rsPage:1}); renderContent(); };
+  const ps = c.querySelector('#rsPageSize'); if(ps) ps.onchange = ()=>{ state.rsPageSize = Number(ps.value); state.rsPage=1; renderContent(); };
+  c.querySelectorAll('[data-rspage]').forEach(el=> el.onclick = ()=>{ state.rsPage = Number(el.dataset.rspage); renderContent(); });
+  const ex = c.querySelector('#rsExportList'); if(ex) ex.onclick = ()=> rsExportExcel(rsFilteredList());
+  c.querySelectorAll('[data-rsview]').forEach(el=> el.onclick = ()=> rsOpenDetailDialog(el.dataset.rsview));
+
+  if(rsIsAdmin()){
+    c.querySelectorAll('[data-rsedit]').forEach(el=> el.onclick = ()=> rsOpenEditDialog(el.dataset.rsedit));
+    c.querySelectorAll('[data-rsdel]').forEach(el=> el.onclick = async ()=>{
+      const r = (state.reschedules||[]).find(x=>x.id===el.dataset.rsdel);
+      if(!confirm(`ลบรายการเลื่อนนัด Circuit "${r?r.circuit:''}" ใช่หรือไม่?`)) return;
+      await deleteItem(RS_KEY, el.dataset.rsdel); renderContent();
+    });
+    // ลิงก์ mailto เปิดโปรแกรมอีเมลตามปกติ แล้วตั้งสถานะเป็น "ดำเนินการแล้ว"
+    c.querySelectorAll('[data-rsmail]').forEach(el=> el.addEventListener('click', ()=>{ const id=el.dataset.rsmail; setTimeout(()=>rsMarkSent(id), 50); }));
+    c.querySelectorAll('[data-rsstatus]').forEach(el=> el.onchange = async ()=>{
+      const v = el.value, me = session.user.username;
+      await updateItems(RS_KEY, [el.dataset.rsstatus], x=>{ x.emailStatus=v; if(v==='sent'){ x.emailSentAt=x.emailSentAt||new Date().toISOString(); x.emailSentBy=x.emailSentBy||me; } });
+      renderContent();
+    });
+    const ca = c.querySelector('#rsClearAll'); if(ca) ca.onclick = async ()=>{
+      const n = (state.reschedules||[]).length;
+      if(!n) return;
+      if(prompt(`ลบรายการเลื่อนนัดทั้งหมด ${n} รายการ — ลบแล้วกู้คืนไม่ได้\nแนะนำให้ Export Excel เก็บไว้ก่อน\n\nพิมพ์คำว่า ลบทั้งหมด เพื่อยืนยัน`)!=='ลบทั้งหมด') return;
+      await appendItems(RS_KEY, [], {clearFirst:true}); renderContent();
+    };
+  }
+}
+
 function bindContentEvents(){
   const c = document.getElementById('content');
 
   if(state.route==='installbma') bindInstallBmaEvents(c);
+  if(state.route==='reschedule') bindRescheduleEvents(c);
 
   // per-tab refresh button
   c.querySelectorAll('[data-refresh-route]').forEach(el=> el.onclick = ()=> refreshRouteData(el.dataset.refreshRoute, el));
