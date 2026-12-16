@@ -6054,6 +6054,15 @@ function rsFmtDT(iso){
   return `${p(d.getDate())}/${p(d.getMonth()+1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 function rsIsSent(r){ return r.emailStatus==='sent'; }
+// ช่างมักคีย์หลาย Circuit ในช่องเดียว เช่น "U96337,U96775,WDS52806" — แยกเป็นรายการละ 1 Circuit
+// คั่นได้ด้วย , ; ขึ้นบรรทัดใหม่ หรือเว้นวรรค (ตัดตัวซ้ำในชุดเดียวกันออก)
+function rsSplitCircuits(v){
+  const parts = String(v||'').split(/[,;\n\r\t、，]+|\s+/).map(x=>x.trim()).filter(Boolean);
+  const seen = new Set(), out = [];
+  parts.forEach(p=>{ const k=p.toUpperCase(); if(!seen.has(k)){ seen.add(k); out.push(p); } });
+  return out;
+}
+function rsIsMulti(r){ return rsSplitCircuits(r.circuit).length > 1; }
 function rsBlankDraft(){
   const keep = state.rsDraft || {};
   return {circuit:'', customer:'', dueDate:'', newDueDate:'', rdReason:'', remark:'', aeName:'', aePhone:'',
@@ -6114,7 +6123,8 @@ function rsViewForm(){
     <div class="card">
       <h3>① ข้อมูล Circuit</h3>
       <div class="field-row">
-        <div class="field"><label>Circuit ที่ต้องการเลื่อน <span style="color:var(--red)">*</span></label>${inp('circuit','placeholder="เช่น V01091B"')}</div>
+        <div class="field"><label>Circuit ที่ต้องการเลื่อน <span style="color:var(--red)">*</span></label><textarea data-rsf="circuit" rows="2" placeholder="เช่น V01091B — หลาย Circuit คั่นด้วย , หรือขึ้นบรรทัดใหม่">${rsEsc(d.circuit)}</textarea>
+          <div style="font-size:11.5px; color:var(--slate-400); margin-top:4px;" id="rsCircuitHint">${rsSplitCircuits(d.circuit).length>1? `แยกเป็น ${rsSplitCircuits(d.circuit).length} รายการ (รายการละ 1 Circuit)` : 'คีย์หลาย Circuit ได้ ระบบจะแยกเป็นรายการละ 1 Circuit ให้อัตโนมัติ'}</div></div>
         <div class="field"><label>Customer Name <span style="color:var(--red)">*</span></label>${inp('customer','placeholder="ชื่อลูกค้า"')}</div>
       </div>
       <div class="field-row">
@@ -6233,50 +6243,104 @@ function rsOpenConfirmDialog(){
   const d = Object.fromEntries(RS_FIELDS.map(f=>[f, String(rsDraft()[f]||'').trim()]));
   const err = rsValidate(d);
   if(err){ alert(err); return; }
+  const circuits = rsSplitCircuits(d.circuit);
   const warn = d.newDueDate === d.dueDate
     ? `<div class="banner" style="background:var(--amber-dim); color:#8a5a0c;">⚠ วันนัดใหม่ตรงกับวันนัดเดิม (${dmy(d.dueDate)}) — ตรวจสอบอีกครั้งก่อนบันทึก</div>`
-    : d.newDueDate < d.dueDate ? `<div class="banner">ℹ เป็นการเลื่อนนัดให้<b>เร็วขึ้น</b> จาก ${dmy(d.dueDate)} เป็น ${dmy(d.newDueDate)}</div>` : '';
-  const exact = rsFindExactDup(d, state.reschedules);
-  const dup = !exact && (state.reschedules||[]).find(r=> (r.circuit||'').trim().toLowerCase()===d.circuit.toLowerCase() && r.newDueDate===d.newDueDate);
-  const dupWarn = dup ? `<div class="banner" style="background:var(--amber-dim); color:#8a5a0c;">⚠ Circuit นี้มีรายการเลื่อนไปวันที่ ${dmy(d.newDueDate)} อยู่แล้ว (บันทึกเมื่อ ${rsFmtDT(dup.createdAt)}) แต่ข้อมูลบางช่องต่างกัน จึงบันทึกได้</div>` : '';
+    : d.newDueDate < d.dueDate ? `<div class="banner"><span>ℹ เป็นการเลื่อนนัดให้<b>เร็วขึ้น</b> จาก ${dmy(d.dueDate)} เป็น ${dmy(d.newDueDate)}</span></div>` : '';
+  // ตรวจทีละ Circuit: ซ้ำทุกช่อง = ข้าม (ไม่บันทึก), Circuit+วันนัดใหม่ซ้ำแต่ช่องอื่นต่าง = เตือน
+  const check = (list)=> circuits.map(c=>{
+    const one = {...d, circuit:c};
+    const exact = rsFindExactDup(one, list);
+    const soft = !exact && (list||[]).find(r=> (r.circuit||'').trim().toLowerCase()===c.toLowerCase() && r.newDueDate===d.newDueDate);
+    return {c, one, exact, soft};
+  });
+  const render = (rows)=>{
+    const ok = rows.filter(x=>!x.exact);
+    const dups = rows.filter(x=>x.exact);
+    const multi = circuits.length>1;
+    const dupHtml = !dups.length? '' : (multi
+      ? `<div class="banner" style="background:var(--red-dim); color:#8a1f1f; display:block;">⛔ <b>คีย์ซ้ำ ${dups.length} Circuit — ไม่บันทึกซ้ำ</b><br>
+          ${dups.map(x=>`• ${rsEsc(x.c)} — มีอยู่แล้ว บันทึกเมื่อ ${rsFmtDT(x.exact.createdAt)} โดย ${rsEsc(x.exact.submittedByName||x.exact.submittedBy||'-')}`).join('<br>')}
+          ${ok.length? `<br>จะบันทึกเฉพาะ ${ok.length} Circuit ที่เหลือ` : ''}</div>`
+      : rsDupBlockHtml(dups[0].exact));
+    const softHtml = rows.filter(x=>x.soft).map(x=>`<div class="banner" style="background:var(--amber-dim); color:#8a5a0c;">⚠ Circuit ${rsEsc(x.c)} มีรายการเลื่อนไปวันที่ ${dmy(d.newDueDate)} อยู่แล้ว (บันทึกเมื่อ ${rsFmtDT(x.soft.createdAt)}) แต่ข้อมูลบางช่องต่างกัน จึงบันทึกได้</div>`).join('');
+    const multiHtml = multi? `<div class="banner" style="display:block;">📋 คีย์มา <b>${circuits.length} Circuit</b> — ระบบจะแยกเป็น <b>${ok.length} รายการ</b> (รายการละ 1 Circuit) ข้อมูลช่องอื่นเหมือนกันทุกรายการ<br>
+        <span class="mono">${circuits.map(c=>rsEsc(c)).join(' · ')}</span></div>` : '';
+    return {ok, html: dupHtml + (ok.length? warn + softHtml + multiHtml : '')};
+  };
+  let rows = check(state.reschedules);
+  let r0 = render(rows);
+  const summary = rsSummaryRows(d).map(([k,v])=> k==='Circuit' && circuits.length>1 ? [`Circuit (${circuits.length})`, circuits.join(', ')] : [k,v]);
   const dlg = document.getElementById('dlg');
   dlg.innerHTML = `
     <div class="dialog-head"><h3>ตรวจสอบข้อมูลก่อนบันทึก</h3><button class="icon-btn" id="dlgClose">✕</button></div>
-    <div class="dialog-body"><div id="rsDupMsg">${exact? rsDupBlockHtml(exact) : ''}</div>${exact?'':warn+dupWarn}${rsSummaryTable(rsSummaryRows(d))}</div>
+    <div class="dialog-body"><div id="rsDupMsg">${r0.html}</div>${rsSummaryTable(summary)}</div>
     <div class="dialog-foot">
       <button class="btn btn-ghost" id="dlgCancel">กลับไปแก้ไข</button>
-      ${exact? '' : `<button class="btn btn-amber" id="rsConfirmSave">ยืนยันและบันทึก</button>`}
+      ${r0.ok.length? `<button class="btn btn-amber" id="rsConfirmSave">ยืนยันและบันทึก${circuits.length>1? ` (${r0.ok.length} รายการ)`:''}</button>` : ''}
     </div>`;
   dlg.showModal();
   dlg.querySelector('#dlgClose').onclick = ()=>dlg.close();
   dlg.querySelector('#dlgCancel').onclick = ()=>dlg.close();
-  if(exact) return;
+  if(!r0.ok.length) return;
   dlg.querySelector('#rsConfirmSave').onclick = async (ev)=>{
     const btn = ev.currentTarget; btn.disabled = true; btn.textContent = 'กำลังตรวจสอบ...';
     // ตรวจซ้ำกับข้อมูลล่าสุดบนเซิร์ฟเวอร์อีกรอบ เผื่อมีคนอื่นเพิ่งบันทึกรายการเดียวกันไป
     try{
       const latest = await loadList(RS_KEY);
       state.reschedules = latest;
-      const dupNow = rsFindExactDup(d, latest);
-      if(dupNow){ dlg.querySelector('#rsDupMsg').innerHTML = rsDupBlockHtml(dupNow); btn.remove(); return; }
+      const r1 = render(check(latest));
+      if(r1.ok.length !== r0.ok.length){
+        r0 = r1;
+        dlg.querySelector('#rsDupMsg').innerHTML = r1.html;
+        if(!r1.ok.length){ btn.remove(); return; }
+        btn.disabled = false; btn.textContent = `ยืนยันและบันทึก (${r1.ok.length} รายการ)`;
+        return; // ให้ผู้ใช้เห็นผลตรวจใหม่ก่อน แล้วกดยืนยันอีกครั้ง
+      }
     }catch(e){ /* ถ้าโหลดไม่ได้ ให้ไปลองบันทึกตามปกติ */ }
     btn.textContent = 'กำลังบันทึก...';
-    const rec = {
-      id: uid(), createdAt: new Date().toISOString(),
+    const now = new Date().toISOString();
+    const groupId = r0.ok.length>1 ? uid() : '';
+    const recs = r0.ok.map(x=>({
+      id: uid(), createdAt: now,
       submittedBy: session.user.username, submittedByName: session.user.name,
-      ...d, emailStatus:'pending',
-    };
+      ...x.one, emailStatus:'pending', ...(groupId? {groupId} : {}),
+    }));
     try{
-      await saveItem(RS_KEY, rec);
+      if(recs.length===1) await saveItem(RS_KEY, recs[0]); else await appendItems(RS_KEY, recs);
       dlg.close();
       state.rsDraft = rsBlankDraft();
-      state.rsFlash = `<div class="banner" style="background:var(--green-dim); color:#265c39;">✅ บันทึกเลื่อนนัด Circuit <b>${rsEsc(rec.circuit)}</b> → ${dmy(rec.newDueDate)} เรียบร้อยแล้ว</div>`;
+      state.rsFlash = `<div class="banner" style="background:var(--green-dim); color:#265c39;"><span>✅ บันทึกเลื่อนนัด ${recs.length>1? `${recs.length} รายการ (` : 'Circuit '}<b>${recs.map(r=>rsEsc(r.circuit)).join(', ')}</b>${recs.length>1?')':''} → ${dmy(d.newDueDate)} เรียบร้อยแล้ว</span></div>`;
       renderContent(); window.scrollTo(0,0);
     }catch(e){
       btn.disabled = false; btn.textContent = 'ยืนยันและบันทึก';
       alert('บันทึกไม่สำเร็จ: ' + (e.message||e));
     }
   };
+}
+
+/* แยกรายการเก่าที่คีย์หลาย Circuit ไว้ในช่องเดียว (admin) — รายการเดิมเก็บ Circuit แรก ที่เหลือสร้างใหม่ด้วยข้อมูลเดียวกันทุกช่อง
+   (วันที่บันทึก ผู้บันทึก สถานะ และการส่งอีเมลคงเดิม) */
+async function rsSplitExisting(){
+  const latest = await loadList(RS_KEY);
+  const multi = latest.filter(rsIsMulti);
+  if(!multi.length){ alert('ไม่มีรายการที่คีย์หลาย Circuit รวมกัน'); return; }
+  const total = multi.reduce((n,r)=>n+rsSplitCircuits(r.circuit).length,0);
+  if(!confirm(`พบ ${multi.length} รายการที่คีย์หลาย Circuit ไว้ในช่องเดียว\nจะแยกเป็น ${total} รายการ (รายการละ 1 Circuit) ข้อมูลช่องอื่นเหมือนเดิมทุกอย่าง\n\nดำเนินการต่อหรือไม่?`)) return;
+  const me = session.user ? session.user.username : '';
+  const now = new Date().toISOString();
+  const adds = [], firstOf = {};
+  multi.forEach(r=>{
+    const cs = rsSplitCircuits(r.circuit);
+    const groupId = r.groupId || uid();
+    firstOf[r.id] = {c:cs[0], groupId};
+    cs.slice(1).forEach(c=> adds.push({...r, id:uid(), circuit:c, groupId, splitFrom:r.id, splitAt:now, splitBy:me}));
+  });
+  await updateItems(RS_KEY, multi.map(r=>r.id), x=>{ const f=firstOf[x.id]; if(f){ x.originalCircuit = x.circuit; x.circuit = f.c; x.groupId = f.groupId; x.splitAt = now; x.splitBy = me; } });
+  if(adds.length) await appendItems(RS_KEY, adds);
+  state.reschedules = await loadList(RS_KEY);
+  alert(`แยกเรียบร้อย: ${multi.length} รายการ → ${total} รายการ`);
+  renderContent();
 }
 
 /* ---------- รายการ ---------- */
@@ -6351,6 +6415,7 @@ function rsViewList(){
       <div class="field" style="min-width:150px;"><label>ถึง</label><input type="date" id="rsDateTo" value="${state.rsDateTo||''}"></div>
       <div class="field" style="flex:0 0 auto;"><button class="btn btn-ghost" id="rsClearFilter" type="button">ล้างตัวกรอง</button></div>
       <div class="field" style="flex:0 0 auto;"><button class="btn btn-ghost" id="rsExportList" type="button">⬇ Export Excel (${list.length})</button></div>
+      ${isAdmin && all.some(rsIsMulti)? `<div class="field" style="flex:0 0 auto;"><button class="btn btn-amber" id="rsSplitBtn" type="button" title="รายการที่คีย์หลาย Circuit ไว้ในช่องเดียว จะถูกแยกเป็นรายการละ 1 Circuit">✂ แยก Circuit ที่คีย์รวมกัน (${all.filter(rsIsMulti).length})</button></div>`:''}
       ${isAdmin? `<div class="field" style="flex:0 0 auto;"><button class="btn btn-danger" id="rsClearAll" type="button">🗑 ล้างทั้งหมด</button></div>`:''}
     </div>
     <div class="card" style="overflow-x:auto;">
@@ -6463,11 +6528,22 @@ function rsOpenEditDialog(id){
   dlg.querySelector('#rsSaveEdit').onclick = async ()=>{
     const data = Object.fromEntries(RS_FIELDS.map(f=>[f, dlg.querySelector('#re_'+f).value.trim()]));
     if(!data.circuit){ alert('กรุณากรอก Circuit'); return; }
+    const cs = rsSplitCircuits(data.circuit);
+    data.circuit = cs[0];
     const latest = await loadList(RS_KEY);
     const dupE = rsFindExactDup(data, latest, id);
     if(dupE){ alert(`คีย์ซ้ำ — ไม่สามารถบันทึกได้\n\nข้อมูลทุกช่องเหมือนกับรายการ Circuit ${dupE.circuit} ที่บันทึกเมื่อ ${rsFmtDT(dupE.createdAt)} โดย ${dupE.submittedByName||dupE.submittedBy||'-'}`); return; }
     const me = session.user ? session.user.username : '';
-    await updateItems(RS_KEY, [id], x=>{ Object.assign(x, data); x.updatedAt=new Date().toISOString(); x.updatedBy=me; });
+    const now = new Date().toISOString();
+    let groupId = r.groupId || '';
+    const extra = cs.slice(1).filter(c=> !rsFindExactDup({...data, circuit:c}, latest));
+    if(extra.length && !groupId) groupId = uid();
+    await updateItems(RS_KEY, [id], x=>{ Object.assign(x, data); if(groupId) x.groupId = groupId; x.updatedAt=now; x.updatedBy=me; });
+    if(extra.length){
+      const base = (await loadList(RS_KEY)).find(x=>x.id===id) || {...r, ...data};
+      await appendItems(RS_KEY, extra.map(c=>({...base, id:uid(), circuit:c, groupId, splitFrom:id, splitAt:now, splitBy:me})));
+      state.reschedules = await loadList(RS_KEY);
+    }
     dlg.close(); renderContent();
   };
 }
@@ -6613,7 +6689,7 @@ function rsB64ToHex(b64){
 async function rsReadWorkbook(file){
   const buf = await file.arrayBuffer();
   if(/\.csv$/i.test(file.name)){
-    const text = new TextDecoder('utf-8').decode(buf).replace(/^﻿/,'');
+    const text = new TextDecoder('utf-8').decode(buf).replace(/^\uFEFF/,'');
     return XLSX.read(text, {type:'string', raw:true});
   }
   return XLSX.read(buf, {type:'array', cellDates:false});
@@ -6689,9 +6765,14 @@ async function rsDoImport(parsed){
   const newRecs = [];
   let dupRec = 0;
   parsed.records.forEach(r=>{
-    if(seen.has(rsRecKey(r))){ dupRec++; return; }
-    seen.add(rsRecKey(r));
-    newRecs.push({id:uid(), ...r, createdAt: r.createdAt || new Date().toISOString(), submittedByName: nameOf(r.submittedBy), importedAt:new Date().toISOString(), importedBy:me});
+    // แยกหลาย Circuit เป็นรายการละ 1 Circuit แล้วเช็กซ้ำทีละ Circuit (นำเข้าไฟล์เดิมซ้ำได้โดยไม่ซ้อน)
+    const cs = rsSplitCircuits(r.circuit).filter(c=> !seen.has(rsRecKey({...r, circuit:c})));
+    if(!cs.length){ dupRec++; return; }
+    const groupId = rsSplitCircuits(r.circuit).length>1 ? uid() : '';
+    cs.forEach(c=>{
+      seen.add(rsRecKey({...r, circuit:c}));
+      newRecs.push({id:uid(), ...r, circuit:c, ...(groupId? {groupId} : {}), createdAt: r.createdAt || new Date().toISOString(), submittedByName: nameOf(r.submittedBy), importedAt:new Date().toISOString(), importedBy:me});
+    });
   });
   if(newRecs.length) await appendItems(RS_KEY, newRecs);
 
@@ -6754,7 +6835,7 @@ function rsOpenImportDialog(){
       const res = await rsDoImport(parsed);
       prev.innerHTML = `
         <div class="banner" style="background:var(--green-dim); color:#265c39; display:block;">
-          ✅ นำเข้ารายการเลื่อนนัดใหม่ ${res.newRecs} รายการ${res.dupRec? ` (ข้ามที่มีอยู่แล้ว ${res.dupRec})`:''}<br>
+          ✅ นำเข้ารายการเลื่อนนัดใหม่ ${res.newRecs} รายการ (แยกรายการละ 1 Circuit)${res.dupRec? ` · ข้ามแถวที่มีอยู่แล้ว ${res.dupRec}`:''}<br>
           ✅ เพิ่มบัญชีผู้ใช้ ${res.newUsers} บัญชี${res.skippedUsers.length? ` · ข้าม ${res.skippedUsers.length}: ${rsEsc(res.skippedUsers.join(', '))}`:''}
         </div>
         ${res.tempList.length? `
@@ -6782,7 +6863,9 @@ function bindRescheduleEvents(c){
 
   // form — เก็บค่าที่พิมพ์ไว้ใน state.rsDraft ทันที เพื่อไม่ให้หายเมื่อหน้าจอถูกวาดใหม่จาก realtime
   c.querySelectorAll('[data-rsf]').forEach(el=>{
-    const upd = ()=>{ rsDraft()[el.dataset.rsf] = el.value; rsUpdateProgress(); };
+    const upd = ()=>{ rsDraft()[el.dataset.rsf] = el.value; rsUpdateProgress();
+      if(el.dataset.rsf==='circuit'){ const h=document.getElementById('rsCircuitHint'); const n=rsSplitCircuits(el.value).length;
+        if(h) h.textContent = n>1? `แยกเป็น ${n} รายการ (รายการละ 1 Circuit)` : 'คีย์หลาย Circuit ได้ ระบบจะแยกเป็นรายการละ 1 Circuit ให้อัตโนมัติ'; } };
     el.addEventListener('input', upd); el.addEventListener('change', upd);
   });
   const sub = c.querySelector('#rsSubmit'); if(sub) sub.onclick = ()=>{ state.rsFlash=''; const s=document.getElementById('rsStatus'); if(s) s.innerHTML=''; rsOpenConfirmDialog(); };
@@ -6819,6 +6902,7 @@ function bindRescheduleEvents(c){
       await updateItems(RS_KEY, [el.dataset.rsstatus], x=>{ x.emailStatus=v; if(v==='sent'){ x.emailSentAt=x.emailSentAt||new Date().toISOString(); x.emailSentBy=x.emailSentBy||me; } });
       renderContent();
     });
+    const sp = c.querySelector('#rsSplitBtn'); if(sp) sp.onclick = async ()=>{ sp.disabled = true; try{ await rsSplitExisting(); }catch(e){ alert('แยกไม่สำเร็จ: '+(e.message||e)); sp.disabled=false; } };
     const ca = c.querySelector('#rsClearAll'); if(ca) ca.onclick = async ()=>{
       const n = (state.reschedules||[]).length;
       if(!n) return;
