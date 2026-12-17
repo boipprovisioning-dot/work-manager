@@ -6127,6 +6127,7 @@ function acsViewList(){
   return `
     <div class="filters">
       <div class="field" style="min-width:260px;"><label>ค้นหา</label><input id="acsSearch" value="${acsEsc(state.acsSearch||'')}" placeholder="Circuit, Serial, รุ่น, IP, ผู้บันทึก ..."></div>
+      ${rsIsAdmin()? `<div class="field" style="flex:0 0 auto; margin-left:auto;"><button class="btn btn-danger" id="acsClearAll" type="button" ${all.length?'':'disabled'}>🗑 ล้างข้อมูลทั้งหมด (${all.length})</button></div>`:''}
     </div>
     <div class="card" style="overflow-x:auto;">
       ${page.length? `
@@ -6264,6 +6265,15 @@ function bindAutoAcsEvents(c){
     state.acsDraft = {circuit:r.circuit||'', serial:r.serial||'', model:r.model||'', dns:r.dns||'', wanModem:r.wanModem||'', wanTrue:r.wanTrue||''};
     renderContent(); window.scrollTo(0,0);
   });
+  const ca = c.querySelector('#acsClearAll'); if(ca && rsIsAdmin()) ca.onclick = async ()=>{
+    const n = (state.autoAcs||[]).length;
+    if(!n) return;
+    if(prompt(`ลบข้อมูล Auto ACS ทั้งหมด ${n} รายการ — ลบแล้วกู้คืนไม่ได้ และทุกคนจะไม่เห็นข้อมูลนี้อีก\n\nพิมพ์คำว่า ลบทั้งหมด เพื่อยืนยัน`) !== 'ลบทั้งหมด') return;
+    ca.disabled = true; ca.textContent = 'กำลังลบ...';
+    await appendItems(ACS_KEY, [], {clearFirst:true});
+    state.acsEditId = null; state.acsDraft = acsBlankDraft(); state.acsPage = 1;
+    renderContent();
+  };
   c.querySelectorAll('[data-acsdel]').forEach(el=> el.onclick = async ()=>{
     const r = find(el.dataset.acsdel); if(!r) return;
     if(!confirm(`ลบข้อมูล Auto ACS Circuit "${r.circuit}" (S/N ${r.serial}) ใช่หรือไม่?`)) return;
