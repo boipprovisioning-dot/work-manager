@@ -498,6 +498,7 @@ function keyToStateField(key){
     'install-bma':'installBma',
     'links':'links',
     'reschedules':'reschedules',
+    'auto-acs':'autoAcs',
   }[key];
 }
 // which server-side keys back each tab, used by the per-tab refresh button
@@ -517,6 +518,7 @@ const ROUTE_DATA_KEYS = {
   users: ['users'],
   links: ['links'],
   reschedule: ['reschedules'],
+  autoacs: ['auto-acs'],
 };
 function refreshTabBtnHtml(route){
   return `<button class="btn btn-ghost btn-sm" data-refresh-route="${route}" title="ดึงข้อมูลล่าสุดจากเซิร์ฟเวอร์">⟳ รีเฟรช</button>`;
@@ -557,6 +559,7 @@ function subscribeRealtime(){
           renderNav();
           const ae = document.activeElement;
           if(state.route==='reschedule' && state.rsTab==='form' && ae && ae.closest && ae.closest('#content')) return;
+          if(state.route==='autoacs' && ae && ae.closest && ae.closest('#acsForm')) return;
           renderContent();
         }
       })
@@ -576,6 +579,8 @@ let state = {
   artifacts: [],     // {id, reqDate, circuit, requestor, urgentReason, owner, phone, email, dueDate, statusOfcl, statusArtifact, comment}
   users: [],         // {id, username, passwordHash, name, role: 'admin'|'staff'}
   links: [],        // {id, name, url, category, description}
+  autoAcs: [],      // Auto ACS — {id, circuit, serial, model:'Fiberhome'|'T3', dns, wanModem, wanTrue, createdAt, submittedBy, submittedByName, updatedAt, updatedBy}
+  acsDraft: null, acsEditId: null, acsSearch: '', acsPage: 1, acsPageSize: 10,
   reschedules: [],  // เลื่อนนัดติดตั้ง — ดูโครงสร้าง record ที่หัวข้อ "เลื่อนนัดติดตั้ง"
   rsTab: '', rsDraft: null, rsFlash: '', rsSearch: '', rsStaffFilter: '', rsStatusFilter: 'all',
   rsDateFrom: '', rsDateTo: '', rsPage: 1, rsPageSize: 10,
@@ -702,6 +707,7 @@ const ICONS = {
   settings:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009.1 19.6a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9.1a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>',
   users:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="8" r="3.2"/><circle cx="17" cy="8" r="2.6"/><path d="M2.5 20c0-3.4 2.5-6.2 5.5-6.2s5.5 2.8 5.5 6.2"/><path d="M14.5 14.3c2.6.3 4.8 2.7 4.8 5.7"/></svg>',
   links:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/></svg>',
+  autoacs:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 16.5h.01M11 16.5h.01"/><path d="M8.5 9.5a5 5 0 017 0M6 7a8.5 8.5 0 0112 0"/><path d="M12 12v1"/></svg>',
   autoping:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>',
   edc:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.5h.01M7 16.5h.01M11 7.5h6M11 16.5h6"/></svg>',
   report:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19h16"/><rect x="6" y="10" width="3" height="7"/><rect x="11" y="6" width="3" height="11"/><rect x="16" y="13" width="3" height="4"/></svg>',
@@ -714,6 +720,7 @@ const NAV = [
   {id:'schedule', label:'ตารางเวร'},
   {id:'appt', label:'นัดหมายติดตั้ง'},
   {id:'reschedule', label:'เลื่อนนัดติดตั้ง(BBTec)'},
+  {id:'autoacs', label:'Auto ACS'},
   {id:'installbma', label:'Install BMA-East'},
   {id:'planwork', label:'Planwork'},
   {id:'pwtcm', label:'Planwork&TCM(voice)'},
@@ -741,10 +748,11 @@ async function sha256(text){
 }
 
 async function init(){
-  const [employees, shifts, appointments, otEntries, leaves, planworks, pwtcm, artifacts, users, installBma, links, reschedules] = await Promise.all([
-    loadList('employees'), loadList('shifts'), loadList('appointments'), loadList('ot-entries'), loadList('leaves'), loadList('planworks'), loadList('pwtcm'), loadList('artifacts'), loadList('users'), loadList('install-bma'), loadList('links'), loadList('reschedules')
+  const [employees, shifts, appointments, otEntries, leaves, planworks, pwtcm, artifacts, users, installBma, links, reschedules, autoAcs] = await Promise.all([
+    loadList('employees'), loadList('shifts'), loadList('appointments'), loadList('ot-entries'), loadList('leaves'), loadList('planworks'), loadList('pwtcm'), loadList('artifacts'), loadList('users'), loadList('install-bma'), loadList('links'), loadList('reschedules'), loadList('auto-acs')
   ]);
   state.reschedules = reschedules;
+  state.autoAcs = autoAcs || [];
   if((reschedules||[]).some(rsNeedsSplit)) rsFixSplitOnServer().then(ch=>{ if(ch && state.route==='reschedule') renderContent(); });
   state.employees = employees;
   state.shifts = shifts;
@@ -1730,6 +1738,7 @@ function renderContent(){
   else if(state.route==='users') c.innerHTML = viewUsers();
   else if(state.route==='links') c.innerHTML = viewLinks();
   else if(state.route==='reschedule') c.innerHTML = viewReschedule();
+  else if(state.route==='autoacs') c.innerHTML = viewAutoAcs();
   bindContentEvents();
 }
 
@@ -6005,6 +6014,265 @@ function openLinkDialog(existing){
 
 /* ---------------- event binding ---------------- */
 
+/* ================= AUTO ACS =================
+   เก็บข้อมูลที่ต้องใช้คีย์ในเว็บ ACS (acsapp.dtacnetwork.co.th: Work Order + Binding) แล้วส่งต่อให้ userscript "JOP → ACS Auto-fill" ใน Tampermonkey
+   Supabase app_data key = 'auto-acs'
+   record: {id, circuit, serial, model:'Fiberhome'|'T3', dns (เฉพาะ T3: 'dns1,dns2'), wanModem, wanTrue,
+            createdAt, submittedBy, submittedByName, updatedAt, updatedBy}
+   เงื่อนไขฟอร์ม:
+   - Serial Number ตัดช่องว่าง/สัญลักษณ์ออกอัตโนมัติ และแปลงเป็นตัวพิมพ์ใหญ่
+   - Serial ขึ้นต้น FHTT → เลือกรุ่น Fiberhome, ขึ้นต้น T3 → เลือกรุ่น T3 ให้อัตโนมัติ
+   - ช่อง DNS และ WAN IP ทั้งสองช่อง แสดง (และต้องกรอก) เฉพาะรุ่น T3 — Fiberhome ไม่ต้องกรอก */
+const ACS_KEY = 'auto-acs';
+const ACS_URL = 'https://acsapp.dtacnetwork.co.th/binding/bind'; // ② Bind: UserID = Circuit, Device SN = Serial
+const ACS_T3_URL = 'https://acsdx.dtacnetwork.co.th/acs/index.xhtml'; // ③ Config T3 (หน้า Hub, ต่อท้าย #hub)
+const ACS_CREATE_URL = 'https://acsapp.dtacnetwork.co.th/workorder'; // ① สร้าง Circuit: Work Order → New Customer → New [1000]
+const ACS_MODELS = ['Fiberhome', 'T3'];
+const ACS_DNS_SETS = ['45.125.131.38,45.125.131.39', '119.46.78.194,203.144.128.194'];
+const ACS_PAGE_SIZES = [10, 25, 50, 100];
+const acsEsc = v => lkEsc(v);
+
+function acsCleanSerial(v){ return String(v||'').replace(/[^0-9A-Za-z]/g,'').toUpperCase(); }
+function acsModelFromSerial(sn){
+  const s = acsCleanSerial(sn);
+  if(s.startsWith('FHTT')) return 'Fiberhome';
+  if(s.startsWith('T3')) return 'T3';
+  return '';
+}
+function acsIsIPv4(v){
+  const m = String(v||'').trim().match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  return !!m && m.slice(1).every(n=> Number(n)<=255);
+}
+function acsDnsLabel(v){ return String(v||'').split(',').join(' , '); }
+function acsBlankDraft(){ return {circuit:'', serial:'', model:'', dns:'', wanModem:'', wanTrue:''}; }
+function acsDraft(){ if(!state.acsDraft) state.acsDraft = acsBlankDraft(); return state.acsDraft; }
+function acsCanEdit(r){ return !!(session.user && (session.user.role==='admin' || r.submittedBy===session.user.username)); }
+
+// ข้อมูลที่ส่งให้ userscript (ชื่อฟิลด์ตรงกับ JOP-ACS-Autofill.user.js)
+function acsPayload(r, act){
+  const t3 = r.model==='T3';
+  const [dns1, dns2] = t3 ? String(r.dns||'').split(',') : ['', ''];
+  return {circuit:r.circuit||'', serial:r.serial||'', model:r.model||'', wanModem: t3? r.wanModem||'' : '', wanTrue: t3? r.wanTrue||'' : '',
+    dns1:dns1||'', dns2:dns2||'', act: act||'bind'};
+}
+function acsHref(r){ return ACS_URL + '?jmacs=' + encodeURIComponent(JSON.stringify(acsPayload(r, 'bind'))); }
+function acsT3Href(r){ return ACS_T3_URL + '?jmacs=' + encodeURIComponent(JSON.stringify(acsPayload(r, 't3cfg'))) + '#hub'; }
+function acsCreateHref(r){ return ACS_CREATE_URL + '?jmacs=' + encodeURIComponent(JSON.stringify(acsPayload(r, 'create'))); }
+function acsCopy(r){
+  const txt = 'JOPACS:' + JSON.stringify(acsPayload(r));
+  try{ navigator.clipboard.writeText(txt); }catch(e){}
+}
+
+function viewAutoAcs(){
+  const d = acsDraft();
+  const editing = state.acsEditId && (state.autoAcs||[]).find(x=>x.id===state.acsEditId);
+  if(state.acsEditId && !editing) state.acsEditId = null;
+  const req = '<span style="color:var(--red)">*</span>';
+  const isT3 = d.model==='T3';
+  return `
+    <div class="topbar">
+      <div><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;"><h1>Auto ACS</h1>${refreshTabBtnHtml('autoacs')}</div>
+        <div class="sub">เก็บข้อมูล Circuit / Serial / WAN IP / DNS แล้วกด ① สร้าง Circuit → ② Bind → ③ Config T3 (เฉพาะรุ่น T3) ให้ userscript ช่วยคีย์</div></div>
+    </div>
+    <div class="card" id="acsForm">
+      <h3>${editing? `แก้ไขข้อมูล Auto ACS — ${acsEsc(editing.circuit)}` : 'เพิ่มข้อมูล Auto ACS'}</h3>
+      <div class="field-row">
+        <div class="field"><label>Circuit ${req}</label><input data-acsf="circuit" value="${acsEsc(d.circuit)}" placeholder="เช่น V01091B" class="mono"></div>
+        <div class="field"><label>Serial Number ${req}</label><input data-acsf="serial" value="${acsEsc(d.serial)}" placeholder="S/N ของ Modem (ตัดสัญลักษณ์ให้อัตโนมัติ)" class="mono"></div>
+      </div>
+      <div class="field-row">
+        <div class="field"><label>รุ่น Modem ${req}</label>
+          <select data-acsf="model">
+            <option value="">— เลือกรุ่น Modem —</option>
+            ${ACS_MODELS.map(m=>`<option value="${m}" ${d.model===m?'selected':''}>${m}</option>`).join('')}
+          </select>
+          <div style="font-size:11px; color:var(--slate-400); margin-top:4px;">S/N ขึ้นต้น FHTT = Fiberhome · ขึ้นต้น T3 = T3 (เลือกให้อัตโนมัติ)</div>
+        </div>
+        <div class="field" id="acsDnsBox" style="${isT3?'':'display:none;'}"><label>DNS ${req}</label>
+          <select data-acsf="dns">
+            <option value="">— เลือกชุด DNS —</option>
+            ${ACS_DNS_SETS.map(s=>`<option value="${s}" ${d.dns===s?'selected':''}>${acsDnsLabel(s)}</option>`).join('')}
+          </select>
+          <div style="font-size:11px; color:var(--slate-400); margin-top:4px;">แสดงเฉพาะรุ่น T3 (พร้อมช่อง WAN IP ด้านล่าง)</div>
+        </div>
+      </div>
+      <div class="field-row" id="acsWanRow" style="${isT3?'':'display:none;'}">
+        <div class="field"><label>WAN IP Modem IPv4 ${req}</label><input data-acsf="wanModem" value="${acsEsc(d.wanModem)}" placeholder="เช่น 10.20.30.41" class="mono" inputmode="decimal"></div>
+        <div class="field"><label>WAN IP True Site IPv4 ${req}</label><input data-acsf="wanTrue" value="${acsEsc(d.wanTrue)}" placeholder="เช่น 10.20.30.42" class="mono" inputmode="decimal"></div>
+      </div>
+      <div id="acsMsg" style="font-size:12.5px; color:var(--red); min-height:18px;"></div>
+      <div style="display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap;">
+        ${editing? `<button class="btn btn-ghost" id="acsCancelEdit" type="button">ยกเลิกการแก้ไข</button>` : `<button class="btn btn-ghost" id="acsClear" type="button">ล้างฟอร์ม</button>`}
+        <button class="btn btn-amber" id="acsSave" type="button">${editing? '💾 บันทึกการแก้ไข' : '+ บันทึก'}</button>
+      </div>
+    </div>
+    ${acsViewList()}
+  `;
+}
+
+function acsFilteredList(){
+  const q = String(state.acsSearch||'').trim().toLowerCase();
+  return (state.autoAcs||[]).filter(r=> !q || [r.circuit, r.serial, r.model, r.wanModem, r.wanTrue, r.dns, r.submittedByName, r.submittedBy]
+      .some(v=> String(v||'').toLowerCase().includes(q)))
+    .sort((a,b)=> (b.createdAt||'').localeCompare(a.createdAt||''));
+}
+function acsViewList(){
+  const all = state.autoAcs || [];
+  const list = acsFilteredList();
+  const pageSize = state.acsPageSize || 10;
+  const totalPages = Math.max(1, Math.ceil(list.length/pageSize));
+  state.acsPage = Math.min(Math.max(1, state.acsPage||1), totalPages);
+  const start = (state.acsPage-1)*pageSize, end = Math.min(list.length, start+pageSize);
+  const page = list.slice(start, end);
+  return `
+    <div class="filters">
+      <div class="field" style="min-width:260px;"><label>ค้นหา</label><input id="acsSearch" value="${acsEsc(state.acsSearch||'')}" placeholder="Circuit, Serial, รุ่น, IP, ผู้บันทึก ..."></div>
+    </div>
+    <div class="card" style="overflow-x:auto;">
+      ${page.length? `
+      <table style="min-width:1350px;">
+        <thead><tr><th>#</th><th>บันทึกเมื่อ</th><th>Circuit</th><th>Serial Number</th><th>รุ่น</th><th>WAN IP Modem</th><th>WAN IP True Site</th><th>DNS</th><th>ผู้บันทึก</th><th></th></tr></thead>
+        <tbody>
+        ${page.map((r,i)=>`
+          <tr>
+            <td class="mono" style="color:var(--slate-400)">${start+i+1}</td>
+            <td class="mono" style="white-space:nowrap;">${rsFmtDT(r.createdAt)}</td>
+            <td class="mono" style="font-weight:700;">${acsEsc(r.circuit)}</td>
+            <td class="mono">${acsEsc(r.serial)}</td>
+            <td><span class="badge ${r.model==='T3'?'pending':'done'}">${acsEsc(r.model||'-')}</span></td>
+            <td class="mono">${acsEsc(r.wanModem||'-')}</td>
+            <td class="mono">${acsEsc(r.wanTrue||'-')}</td>
+            <td class="mono" style="font-size:12px;">${r.model==='T3'? acsEsc(acsDnsLabel(r.dns)||'-') : '<span style="color:var(--slate-400)">-</span>'}</td>
+            <td>${acsEsc(r.submittedByName||r.submittedBy||'-')}</td>
+            <td style="white-space:nowrap;">
+              <a class="btn btn-ghost btn-sm" href="${acsCreateHref(r)}" target="_blank" rel="noopener" data-acskey="${r.id}" style="text-decoration:none;" title="เปิด acsapp → Work Order → New Customer → New [1000] แล้วให้ userscript กรอก UserID / BindAccount / Access Number = Circuit (ต้องกดบันทึกเอง)">① สร้าง Circuit</a>
+              <a class="btn btn-amber btn-sm" href="${acsHref(r)}" target="_blank" rel="noopener" data-acskey="${r.id}" style="text-decoration:none;" title="เปิด acsapp → Binding แล้วให้ userscript กรอก UserID = Circuit และ Device SN = Serial (ต้องกดปุ่ม Bind เอง) — สร้าง Circuit ก่อน">② Bind</a>
+              ${r.model==='T3'? `<a class="btn btn-ghost btn-sm" href="${acsT3Href(r)}" target="_blank" rel="noopener" data-acskey="${r.id}" style="text-decoration:none;" title="เปิด ACS (acsdx) → ค้นหา S/N → More Device Actions: Check/Add WAN Object → WAN1 ServiceList = TR069 → กรอก Config WAN4 (ต้องกด Submit ของ WAN4 เอง)">③ Config T3</a>` : ''}
+              <button class="btn btn-ghost btn-sm" data-acscopy="${r.id}" title="คัดลอกข้อมูลไว้ใช้กับปุ่ม &quot;วางจาก Clipboard&quot; ในแผง userscript">📋</button>
+              ${acsCanEdit(r)? `<button class="btn btn-ghost btn-sm" data-acsedit="${r.id}">แก้ไข</button>
+              <button class="btn btn-danger btn-sm" data-acsdel="${r.id}">ลบ</button>` : ''}
+            </td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+      <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-top:14px; padding-top:14px; border-top:1px solid var(--line);">
+        <div style="font-size:12.5px; color:var(--slate-400);">แสดง ${start+1}–${end} จาก ${list.length} รายการ ·
+          แสดงหน้าละ <select id="acsPageSize" style="width:auto; padding:4px 8px;">${ACS_PAGE_SIZES.map(s=>`<option value="${s}" ${pageSize===s?'selected':''}>${s}</option>`).join('')}</select></div>
+        <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap;">
+          <button class="btn btn-ghost btn-sm" data-acspage="${state.acsPage-1}" ${state.acsPage<=1?'disabled':''}>ก่อนหน้า</button>
+          ${pwBuildPager(state.acsPage, totalPages).map(it=> it.ellipsis? `<span style="padding:0 6px; color:var(--slate-400);">...</span>`
+            : `<button class="btn ${it.page===state.acsPage?'btn-amber':'btn-ghost'} btn-sm" data-acspage="${it.page}">${it.page}</button>`).join('')}
+          <button class="btn btn-ghost btn-sm" data-acspage="${state.acsPage+1}" ${state.acsPage>=totalPages?'disabled':''}>ถัดไป</button>
+        </div>
+      </div>` : `<div class="empty">${all.length? 'ไม่พบรายการที่ตรงกับคำค้น' : 'ยังไม่มีข้อมูล Auto ACS — กรอกฟอร์มด้านบนแล้วกด + บันทึก'}</div>`}
+    </div>
+  `;
+}
+
+function acsValidate(d){
+  const miss = [];
+  if(!d.circuit.trim()) miss.push('Circuit');
+  if(!d.serial) miss.push('Serial Number');
+  if(!d.model) miss.push('รุ่น Modem');
+  const isT3 = d.model==='T3';
+  if(isT3 && !d.dns) miss.push('DNS');
+  if(isT3 && !d.wanModem.trim()) miss.push('WAN IP Modem IPv4');
+  if(isT3 && !d.wanTrue.trim()) miss.push('WAN IP True Site IPv4');
+  if(miss.length) return 'กรุณากรอก: ' + miss.join(', ');
+  if(isT3){
+    if(!acsIsIPv4(d.wanModem)) return 'WAN IP Modem IPv4 รูปแบบไม่ถูกต้อง (เช่น 10.20.30.41)';
+    if(!acsIsIPv4(d.wanTrue)) return 'WAN IP True Site IPv4 รูปแบบไม่ถูกต้อง (เช่น 10.20.30.42)';
+    if(d.wanModem.trim()===d.wanTrue.trim()) return 'WAN IP Modem กับ WAN IP True Site ต้องไม่ซ้ำกัน';
+  }
+  const sm = acsModelFromSerial(d.serial);
+  if(sm && sm!==d.model) return `Serial ${d.serial} เป็นรุ่น ${sm} แต่เลือกรุ่น ${d.model} ไว้ — ตรวจสอบอีกครั้ง`;
+  return '';
+}
+
+async function acsSave(){
+  const d = acsDraft();
+  d.serial = acsCleanSerial(d.serial);
+  d.circuit = d.circuit.trim(); d.wanModem = d.wanModem.trim(); d.wanTrue = d.wanTrue.trim();
+  const msg = document.getElementById('acsMsg');
+  const err = acsValidate(d);
+  if(err){ if(msg) msg.textContent = '⚠ ' + err; return; }
+  const editId = state.acsEditId;
+  const dup = (state.autoAcs||[]).find(x=> x.id!==editId && (x.circuit.toUpperCase()===d.circuit.toUpperCase() || x.serial===d.serial));
+  if(dup && !confirm(`มีข้อมูลที่ใช้ ${dup.circuit.toUpperCase()===d.circuit.toUpperCase()? 'Circuit '+dup.circuit : 'Serial '+dup.serial} อยู่แล้ว (บันทึกเมื่อ ${rsFmtDT(dup.createdAt)})\nต้องการบันทึกซ้ำใช่หรือไม่?`)) return;
+  const btn = document.getElementById('acsSave'); if(btn){ btn.disabled = true; btn.textContent = 'กำลังบันทึก...'; }
+  const now = new Date().toISOString(), me = session.user || {};
+  const t3 = d.model==='T3'; // Fiberhome ไม่ใช้ DNS / WAN IP
+  const fields = {circuit:d.circuit, serial:d.serial, model:d.model, dns: t3? d.dns : '', wanModem: t3? d.wanModem : '', wanTrue: t3? d.wanTrue : ''};
+  try{
+    if(editId){
+      const old = (state.autoAcs||[]).find(x=>x.id===editId) || {};
+      await saveItem(ACS_KEY, Object.assign({}, old, fields, {updatedAt:now, updatedBy:me.username}));
+    }else{
+      await saveItem(ACS_KEY, Object.assign({id:uid()}, fields, {createdAt:now, submittedBy:me.username, submittedByName:me.name}));
+    }
+    state.acsDraft = acsBlankDraft(); state.acsEditId = null; state.acsPage = 1;
+    renderContent();
+  }catch(e){
+    console.error('acs save fail', e);
+    if(btn){ btn.disabled = false; btn.textContent = editId? '💾 บันทึกการแก้ไข' : '+ บันทึก'; }
+    if(msg) msg.textContent = '⚠ บันทึกไม่สำเร็จ กรุณาลองใหม่';
+  }
+}
+
+function bindAutoAcsEvents(c){
+  const form = c.querySelector('#acsForm');
+  const setModel = m=>{
+    const d = acsDraft(); d.model = m; if(m!=='T3') d.dns = '';
+    const sel = form.querySelector('[data-acsf="model"]'); if(sel) sel.value = m;
+    const box = form.querySelector('#acsDnsBox'); if(box) box.style.display = m==='T3' ? '' : 'none';
+    const wan = form.querySelector('#acsWanRow'); if(wan) wan.style.display = m==='T3' ? '' : 'none';
+    if(m!=='T3'){ const ds = form.querySelector('[data-acsf="dns"]'); if(ds) ds.value=''; }
+  };
+  form.querySelectorAll('[data-acsf]').forEach(el=>{
+    const f = el.dataset.acsf;
+    const upd = ()=>{
+      const msg = document.getElementById('acsMsg'); if(msg) msg.textContent = '';
+      if(f==='serial'){
+        const clean = acsCleanSerial(el.value);
+        if(clean!==el.value){ const pos = el.selectionStart - (el.value.length - clean.length); el.value = clean; try{ el.setSelectionRange(Math.max(0,pos), Math.max(0,pos)); }catch(e){} }
+        acsDraft().serial = clean;
+        const m = acsModelFromSerial(clean); if(m && m!==acsDraft().model) setModel(m);
+      }else if(f==='model') setModel(el.value);
+      else acsDraft()[f] = el.value;
+    };
+    el.addEventListener('input', upd); el.addEventListener('change', upd);
+  });
+  const sv = c.querySelector('#acsSave'); if(sv) sv.onclick = acsSave;
+  const cl = c.querySelector('#acsClear'); if(cl) cl.onclick = ()=>{ state.acsDraft = acsBlankDraft(); renderContent(); };
+  const ce = c.querySelector('#acsCancelEdit'); if(ce) ce.onclick = ()=>{ state.acsEditId = null; state.acsDraft = acsBlankDraft(); renderContent(); };
+
+  const s = c.querySelector('#acsSearch'); if(s) s.oninput = ()=>{
+    state.acsSearch = s.value; state.acsPage = 1; const pos = s.selectionStart; renderContent();
+    const n = document.getElementById('acsSearch'); if(n){ n.focus(); n.setSelectionRange(pos,pos); }
+  };
+  const ps = c.querySelector('#acsPageSize'); if(ps) ps.onchange = ()=>{ state.acsPageSize = Number(ps.value); state.acsPage = 1; renderContent(); };
+  c.querySelectorAll('[data-acspage]').forEach(el=> el.onclick = ()=>{ state.acsPage = Number(el.dataset.acspage); renderContent(); });
+  const find = id => (state.autoAcs||[]).find(x=>x.id===id);
+  c.querySelectorAll('[data-acskey]').forEach(el=> el.addEventListener('click', ()=>{ const r = find(el.dataset.acskey); if(r) acsCopy(r); }));
+  c.querySelectorAll('[data-acscopy]').forEach(el=> el.onclick = ()=>{
+    const r = find(el.dataset.acscopy); if(!r) return; acsCopy(r);
+    const o = el.textContent; el.textContent = '✓ คัดลอกแล้ว'; setTimeout(()=>{ if(document.body.contains(el)) el.textContent = o; }, 1500);
+  });
+  c.querySelectorAll('[data-acsedit]').forEach(el=> el.onclick = ()=>{
+    const r = find(el.dataset.acsedit); if(!r) return;
+    state.acsEditId = r.id;
+    state.acsDraft = {circuit:r.circuit||'', serial:r.serial||'', model:r.model||'', dns:r.dns||'', wanModem:r.wanModem||'', wanTrue:r.wanTrue||''};
+    renderContent(); window.scrollTo(0,0);
+  });
+  c.querySelectorAll('[data-acsdel]').forEach(el=> el.onclick = async ()=>{
+    const r = find(el.dataset.acsdel); if(!r) return;
+    if(!confirm(`ลบข้อมูล Auto ACS Circuit "${r.circuit}" (S/N ${r.serial}) ใช่หรือไม่?`)) return;
+    await deleteItem(ACS_KEY, r.id);
+    if(state.acsEditId===r.id){ state.acsEditId = null; state.acsDraft = acsBlankDraft(); }
+    renderContent();
+  });
+}
+
 /* ================= เลื่อนนัดติดตั้ง (Change Due Date) =================
    รวมมาจากเว็บ "ระบบเลื่อนนัดติดตั้ง" เดิม (login.html / reschedule_form.html / admin.html ที่ใช้ Google Sheets)
    ตอนนี้เก็บข้อมูลใน Supabase ตาราง app_data key = 'reschedules' เหมือนเมนูอื่น ๆ และใช้บัญชีผู้ใช้ชุดเดียวกับเว็บนี้
@@ -6892,6 +7160,7 @@ function bindContentEvents(){
 
   if(state.route==='installbma') bindInstallBmaEvents(c);
   if(state.route==='reschedule') bindRescheduleEvents(c);
+  if(state.route==='autoacs') bindAutoAcsEvents(c);
 
   // per-tab refresh button
   c.querySelectorAll('[data-refresh-route]').forEach(el=> el.onclick = ()=> refreshRouteData(el.dataset.refreshRoute, el));
