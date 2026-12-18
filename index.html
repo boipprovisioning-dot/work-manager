@@ -580,7 +580,7 @@ let state = {
   users: [],         // {id, username, passwordHash, name, role: 'admin'|'staff'}
   links: [],        // {id, name, url, category, description}
   autoAcs: [],      // Auto ACS — {id, circuit, serial, model:'Fiberhome'|'T3', dns, wanModem, wanTrue, createdAt, submittedBy, submittedByName, updatedAt, updatedBy}
-  acsDraft: null, acsEditId: null, acsSearch: '', acsPage: 1, acsPageSize: 10,
+  acsDraft: null, acsEditId: null, acsSearch: '', acsStatus: '', acsPage: 1, acsPageSize: 10,
   reschedules: [],  // เลื่อนนัดติดตั้ง — ดูโครงสร้าง record ที่หัวข้อ "เลื่อนนัดติดตั้ง"
   rsTab: '', rsDraft: null, rsFlash: '', rsSearch: '', rsStaffFilter: '', rsStatusFilter: 'all',
   rsDateFrom: '', rsDateTo: '', rsPage: 1, rsPageSize: 10,
@@ -6053,7 +6053,9 @@ function acsPayload(r, act){
   const t3 = r.model==='T3';
   const [dns1, dns2] = t3 ? String(r.dns||'').split(',') : ['', ''];
   return {circuit:r.circuit||'', serial:r.serial||'', model:r.model||'', wanModem: t3? r.wanModem||'' : '', wanTrue: t3? r.wanTrue||'' : '',
-    dns1:dns1||'', dns2:dns2||'', act: act||'bind'};
+    dns1:dns1||'', dns2:dns2||'', act: act||'bind',
+    // ให้ userscript อัปเดตสถานะกลับมาได้ (id ของรายการ + คนที่กดปุ่ม)
+    id: r.id, by: (session.user && session.user.name) || '', byU: (session.user && session.user.username) || ''};
 }
 function acsHref(r){ return ACS_URL + '?jmacs=' + encodeURIComponent(JSON.stringify(acsPayload(r, 'bind'))); }
 function acsT3Href(r){ return ACS_T3_URL + '?jmacs=' + encodeURIComponent(JSON.stringify(acsPayload(r, 't3cfg'))) + '#hub'; }
@@ -6110,10 +6112,19 @@ function viewAutoAcs(){
   `;
 }
 
+// สถานะ: 'pending' (รอดำเนินการ — ค่าเริ่มต้น) | 'done' (ดำเนินการแล้ว) · กดที่ป้ายสถานะในตารางเพื่อสลับ
+const acsIsDone = r => r.status==='done';
+const acsStatusText = r => acsIsDone(r) ? 'ดำเนินการแล้ว' : 'รอดำเนินการ';
+function acsStatusCell(r){
+  const tip = acsIsDone(r) ? `ดำเนินการแล้วโดย ${r.doneByName||r.doneBy||'-'} · ${rsFmtDT(r.doneAt)} — คลิกเพื่อเปลี่ยนกลับเป็นรอดำเนินการ` : 'คลิกเมื่อดำเนินการเสร็จแล้ว';
+  return `<button type="button" class="badge ${acsIsDone(r)?'done':'pending'}" data-acsstatus="${r.id}" title="${acsEsc(tip)}" style="border:0; cursor:pointer; white-space:nowrap;">${acsIsDone(r)?'✓ ดำเนินการแล้ว':'⏳ รอดำเนินการ'}</button>`
+    + (acsIsDone(r)? `<div style="font-size:10.5px; color:var(--slate-400); margin-top:3px; white-space:nowrap;">${acsEsc(r.doneByName||r.doneBy||'')} · ${rsFmtDT(r.doneAt)}</div>` : '');
+}
 function acsFilteredList(){
   const q = String(state.acsSearch||'').trim().toLowerCase();
-  return (state.autoAcs||[]).filter(r=> !q || [r.circuit, r.serial, r.model, r.wanModem, r.wanTrue, r.dns, r.submittedByName, r.submittedBy]
-      .some(v=> String(v||'').toLowerCase().includes(q)))
+  const st = state.acsStatus || '';
+  return (state.autoAcs||[]).filter(r=> (!st || (st==='done') === acsIsDone(r)) && (!q || [r.circuit, r.serial, r.model, r.wanModem, r.wanTrue, r.dns, r.submittedByName, r.submittedBy, acsStatusText(r)]
+      .some(v=> String(v||'').toLowerCase().includes(q))))
     .sort((a,b)=> (b.createdAt||'').localeCompare(a.createdAt||''));
 }
 function acsViewList(){
@@ -6127,12 +6138,17 @@ function acsViewList(){
   return `
     <div class="filters">
       <div class="field" style="min-width:260px;"><label>ค้นหา</label><input id="acsSearch" value="${acsEsc(state.acsSearch||'')}" placeholder="Circuit, Serial, รุ่น, IP, ผู้บันทึก ..."></div>
+      <div class="field" style="min-width:200px;"><label>สถานะ</label><select id="acsStatusFilter">
+        <option value="" ${!state.acsStatus?'selected':''}>ทั้งหมด (${all.length})</option>
+        <option value="pending" ${state.acsStatus==='pending'?'selected':''}>รอดำเนินการ (${all.filter(r=>!acsIsDone(r)).length})</option>
+        <option value="done" ${state.acsStatus==='done'?'selected':''}>ดำเนินการแล้ว (${all.filter(acsIsDone).length})</option>
+      </select></div>
       ${rsIsAdmin()? `<div class="field" style="flex:0 0 auto; margin-left:auto;"><button class="btn btn-danger" id="acsClearAll" type="button" ${all.length?'':'disabled'}>🗑 ล้างข้อมูลทั้งหมด (${all.length})</button></div>`:''}
     </div>
     <div class="card" style="overflow-x:auto;">
       ${page.length? `
-      <table style="min-width:1350px;">
-        <thead><tr><th>#</th><th>บันทึกเมื่อ</th><th>Circuit</th><th>Serial Number</th><th>รุ่น</th><th>WAN IP Modem</th><th>WAN IP True Site</th><th>DNS</th><th>ผู้บันทึก</th><th></th></tr></thead>
+      <table style="min-width:1480px;">
+        <thead><tr><th>#</th><th>บันทึกเมื่อ</th><th>Circuit</th><th>Serial Number</th><th>รุ่น</th><th>WAN IP Modem</th><th>WAN IP True Site</th><th>DNS</th><th>ผู้บันทึก</th><th>สถานะ</th><th></th></tr></thead>
         <tbody>
         ${page.map((r,i)=>`
           <tr>
@@ -6145,6 +6161,7 @@ function acsViewList(){
             <td class="mono">${acsEsc(r.wanTrue||'-')}</td>
             <td class="mono" style="font-size:12px;">${r.model==='T3'? acsEsc(acsDnsLabel(r.dns)||'-') : '<span style="color:var(--slate-400)">-</span>'}</td>
             <td>${acsEsc(r.submittedByName||r.submittedBy||'-')}</td>
+            <td>${acsStatusCell(r)}</td>
             <td style="white-space:nowrap;">
               <a class="btn btn-ghost btn-sm" href="${acsCreateHref(r)}" target="_blank" rel="noopener" data-acskey="${r.id}" style="text-decoration:none;" title="เปิด acsapp → Work Order → New Customer → New [1000] แล้วให้ userscript กรอก UserID / BindAccount / Access Number = Circuit (ต้องกดบันทึกเอง)">① สร้าง Circuit</a>
               <a class="btn btn-amber btn-sm" href="${acsHref(r)}" target="_blank" rel="noopener" data-acskey="${r.id}" style="text-decoration:none;" title="เปิด acsapp → Binding แล้วให้ userscript กรอก UserID = Circuit และ Device SN = Serial (ต้องกดปุ่ม Bind เอง) — สร้าง Circuit ก่อน">② Bind</a>
@@ -6209,7 +6226,7 @@ async function acsSave(){
       const old = (state.autoAcs||[]).find(x=>x.id===editId) || {};
       await saveItem(ACS_KEY, Object.assign({}, old, fields, {updatedAt:now, updatedBy:me.username}));
     }else{
-      await saveItem(ACS_KEY, Object.assign({id:uid()}, fields, {createdAt:now, submittedBy:me.username, submittedByName:me.name}));
+      await saveItem(ACS_KEY, Object.assign({id:uid()}, fields, {createdAt:now, submittedBy:me.username, submittedByName:me.name, status:'pending'}));
     }
     state.acsDraft = acsBlankDraft(); state.acsEditId = null; state.acsPage = 1;
     renderContent();
@@ -6274,6 +6291,17 @@ function bindAutoAcsEvents(c){
     state.acsEditId = null; state.acsDraft = acsBlankDraft(); state.acsPage = 1;
     renderContent();
   };
+  const sf = c.querySelector('#acsStatusFilter'); if(sf) sf.onchange = ()=>{ state.acsStatus = sf.value; state.acsPage = 1; renderContent(); };
+  c.querySelectorAll('[data-acsstatus]').forEach(el=> el.onclick = async ()=>{
+    const r = find(el.dataset.acsstatus); if(!r) return;
+    const me = session.user || {};
+    if(acsIsDone(r) && !confirm(`เปลี่ยน Circuit ${r.circuit} กลับเป็น "รอดำเนินการ" ใช่หรือไม่?`)) return;
+    el.disabled = true;
+    const patch = acsIsDone(r) ? {status:'pending', doneAt:'', doneBy:'', doneByName:''}
+                               : {status:'done', doneAt:new Date().toISOString(), doneBy:me.username, doneByName:me.name};
+    await saveItem(ACS_KEY, Object.assign({}, r, patch));
+    renderContent();
+  });
   c.querySelectorAll('[data-acsdel]').forEach(el=> el.onclick = async ()=>{
     const r = find(el.dataset.acsdel); if(!r) return;
     if(!confirm(`ลบข้อมูล Auto ACS Circuit "${r.circuit}" (S/N ${r.serial}) ใช่หรือไม่?`)) return;
